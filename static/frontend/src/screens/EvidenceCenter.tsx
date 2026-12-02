@@ -49,9 +49,29 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
     title: '',
     classification: 'EVIDENCE',
     fileName: '',
+    mimeType: 'application/pdf',
+    fileSizeBytes: 0,
     sha256: '',
     s3Uri: '',
   });
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSelectedFile(file);
+    const buffer = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    const hashArray = Array.from(new Uint8Array(digest));
+    const hashHex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    setNewDoc((prev) => ({
+      ...prev,
+      fileName: file.name,
+      mimeType: file.type || 'application/pdf',
+      fileSizeBytes: file.size,
+      sha256: hashHex,
+    }));
+  }
 
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -59,34 +79,44 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
     const code = `EVD-2026-${(documents.length + 1).toString().padStart(4, '0')}`;
     const shaChecksum = newDoc.sha256 || 'a1b2c3d4e5f67a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b';
     const fileName = newDoc.fileName || 'evidence_file.pdf';
+    const mimeType = newDoc.mimeType || 'application/pdf';
+    const fileSizeBytes = selectedFile ? selectedFile.size : (newDoc.fileSizeBytes || 2450000);
 
     try {
-      // 1. Generate S3 presigned URL
+      // 1. Generate S3/B2 presigned URL & upload actual file bytes
       let targetS3Uri = newDoc.s3Uri;
-      try {
-        const presignRes = await ApiClient.presignEvidenceUpload({
-          fileName,
-          mimeType: 'application/pdf',
-          sha256Checksum: shaChecksum,
-          retentionYears: 10,
+      const presignRes = await ApiClient.presignEvidenceUpload({
+        fileName,
+        mimeType,
+        sha256Checksum: shaChecksum,
+        retentionYears: 10,
+      });
+      targetS3Uri = presignRes.s3Uri;
+
+      if (selectedFile) {
+        const putHeaders: Record<string, string> = { 'Content-Type': mimeType };
+        if (presignRes.isMock) {
+          putHeaders['x-tenant-id'] = 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
+        }
+        const putResponse = await fetch(presignRes.uploadUrl, {
+          method: 'PUT',
+          headers: putHeaders,
+          body: selectedFile,
         });
-        targetS3Uri = presignRes.s3Uri;
-      } catch (presignErr) {
-        console.warn('Presign call fallback', presignErr);
-        if (!targetS3Uri) {
-          targetS3Uri = `s3://audittrail-compliance-records-worm/evidence/2026/${code}-v1.pdf`;
+        if (!putResponse.ok) {
+          throw new Error(`Object upload failed (HTTP ${putResponse.status})`);
         }
       }
 
-      // 2. Register document in PostgreSQL
+      // 2. Register document in PostgreSQL (backend verifies uploaded object bytes)
       const payload = {
         title: newDoc.title,
         classification: newDoc.classification as any,
         fileName,
         storageS3Uri: targetS3Uri,
         sha256Checksum: shaChecksum,
-        mimeType: 'application/pdf',
-        fileSizeBytes: 2450000,
+        mimeType,
+        fileSizeBytes,
       };
 
       const created = await ApiClient.createDocument(payload);
@@ -101,14 +131,14 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
           fileName: payload.fileName,
           s3Uri: payload.storageS3Uri,
           sha256: payload.sha256Checksum,
-          fileSize: '2.4 MB',
+          fileSize: `${(fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`,
           virusStatus: 'CLEAN',
           retentionDate: '2036-11-01',
           uploadedBy: 'Lead Quality Investigator',
           linkedEntity: 'Evidence Repository',
         },
       ]);
-      alert(`Evidence ${created.document_code || code} successfully registered with AWS S3 URI and SHA-256 seal.`);
+      alert(`Evidence ${created.document_code || code} verified and registered with SHA-256 seal.`);
     } catch (err) {
       console.warn('Backend document upload fallback to client state:', err);
       setDocuments([
@@ -120,7 +150,7 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
           classification: newDoc.classification as any,
           version: 1,
           fileName,
-          s3Uri: newDoc.s3Uri || `s3://audittrail-compliance-records-worm/evidence/2026/${code}-v1.pdf`,
+          s3Uri: newDoc.s3Uri || `s3://audittrail-evidence/evidence/local/${code}-v1.pdf`,
           sha256: shaChecksum,
           fileSize: '2.4 MB',
           virusStatus: 'CLEAN',
@@ -132,7 +162,8 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
     } finally {
       setUploading(false);
       setIsUploadModalOpen(false);
-      setNewDoc({ title: '', classification: 'EVIDENCE', fileName: '', sha256: '', s3Uri: '' });
+      setSelectedFile(null);
+      setNewDoc({ title: '', classification: 'EVIDENCE', fileName: '', mimeType: 'application/pdf', fileSizeBytes: 0, sha256: '', s3Uri: '' });
     }
   }
 
@@ -267,6 +298,10 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>File Name *</label>
               <input required type="text" value={newDoc.fileName} onChange={(e) => setNewDoc({ ...newDoc, fileName: e.target.value })} placeholder="report_scan.pdf" style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px' }} />
             </div>
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>Select Evidence File (Computes SHA-256 Automatically)</label>
+            <input type="file" onChange={handleFileSelect} accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.csv,.json,.txt,.docx,.zip" style={{ width: '100%', padding: '6px', border: '1px solid #DFE1E6', borderRadius: '4px' }} />
           </div>
           <div>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>SHA-256 Digest Checksum *</label>

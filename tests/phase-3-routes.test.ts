@@ -100,7 +100,39 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
     });
 
     it('Create controlled document and retrieve Presigned Download URL', async () => {
-      const sha256 = crypto.createHash('sha256').update('Download Test Content').digest('hex');
+      const content = Buffer.from('%PDF-1.4\n%Download Test Content\n');
+      const sha256 = crypto.createHash('sha256').update(content).digest('hex');
+
+      // 1. Request presigned upload URL
+      const presignRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/documents/presign-upload',
+        headers: { 'x-tenant-id': testOrgId },
+        payload: {
+          fileName: 'evidence_download_sample.pdf',
+          mimeType: 'application/pdf',
+          sha256Checksum: sha256,
+          fileSizeBytes: content.length,
+        },
+      });
+      expect(presignRes.statusCode).toBe(200);
+      const presignBody = JSON.parse(presignRes.body);
+      expect(presignBody.s3Key).toMatch(new RegExp(`^evidence/${testOrgId}/[a-f0-9-]+/evidence_download_sample\\.pdf$`));
+
+      // 2. Upload actual bytes to presigned URL (local mock receiver during automated test)
+      const uploadPath = new URL(presignBody.uploadUrl).pathname;
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: uploadPath,
+        headers: {
+          'x-tenant-id': testOrgId,
+          'content-type': 'application/pdf',
+        },
+        payload: content,
+      });
+      expect(putRes.statusCode).toBe(200);
+
+      // 3. Register document (backend verifies uploaded object bytes & computes checksum)
       const createRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
@@ -109,18 +141,20 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
           title: 'S3 Presigned Evidence Test Document',
           classification: 'EVIDENCE',
           fileName: 'evidence_download_sample.pdf',
-          storageS3Uri: `s3://audittrail-compliance-records-worm/evidence/${testOrgId}/sample.pdf`,
+          storageS3Uri: presignBody.s3Uri,
           sha256Checksum: sha256,
           mimeType: 'application/pdf',
-          fileSizeBytes: 1048576,
+          fileSizeBytes: content.length,
         },
       });
 
       expect(createRes.statusCode).toBe(201);
       const doc = JSON.parse(createRes.body);
       documentId = doc.id;
+      expect(doc.integrityVerified).toBe(true);
+      expect(doc.currentVersion.sha256_checksum).toBe(sha256);
 
-      // Now query download-url
+      // 4. Now query download-url
       const dlRes = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${documentId}/download-url`,

@@ -438,14 +438,40 @@ export async function runEndToEndVerification(): Promise<{
     // STEP 7: VERIFICATION 5 — EVIDENCE UPLOAD AND LINKING
     // =========================================================================
     const sampleEvidenceText = 'TEST EVIDENCE: Oscilloscope capture showing thermal dissipation and voltage ripple on CP-9000 lot LOT-TEST-2026-001.';
-    const sampleChecksum = crypto.createHash('sha256').update(sampleEvidenceText).digest('hex');
-    const sampleFileSize = Buffer.byteLength(sampleEvidenceText);
+    const sampleBuffer = Buffer.from(sampleEvidenceText, 'utf-8');
+    const sampleChecksum = crypto.createHash('sha256').update(sampleBuffer).digest('hex');
+    const sampleFileSize = sampleBuffer.length;
+
+    // Step 7a: Request presigned upload URL
+    const presignReq = await makeRequest(
+      'POST',
+      '/api/v1/documents/presign-upload',
+      {
+        fileName: 'cp9000_thermal_waveform_test.pdf',
+        mimeType: 'application/pdf',
+        sha256Checksum: sampleChecksum,
+        fileSizeBytes: sampleFileSize,
+      },
+      { 'x-tenant-id': testOrgId, 'x-user-id': testUserId }
+    );
+
+    // Step 7b: Upload actual evidence bytes via presigned mock URL
+    const presignPath = new URL(presignReq.body.uploadUrl).pathname;
+    await fetch(`${baseUrl}${presignPath}`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/pdf',
+        'x-tenant-id': testOrgId,
+        'x-user-id': testUserId,
+      },
+      body: sampleBuffer,
+    });
 
     const docPayload = {
       title: 'Pacemaker Thermal Imaging & Oscilloscope Analysis [TEST EVIDENCE]',
       classification: 'EVIDENCE',
       fileName: 'cp9000_thermal_waveform_test.pdf',
-      storageS3Uri: `s3://audittrail-compliance-records-worm/${testOrgId}/cp9000_thermal_waveform_test.pdf`,
+      storageS3Uri: presignReq.body.s3Uri,
       sha256Checksum: sampleChecksum,
       mimeType: 'application/pdf',
       fileSizeBytes: sampleFileSize,
