@@ -50,8 +50,8 @@ describe('AuditTrail AI - Health Endpoints & Diagnostics', () => {
     expect(body.status).toBe('UP');
     expect(body.database).toBe('CONNECTED');
     expect(body.applicationRole).toBe('audittrail_app');
-    expect(body.totalTables).toBe(38);
-    expect(body.rlsEnforcedTables).toBe(37);
+    expect(body.totalTables).toBe(43);
+    expect(body.rlsEnforcedTables).toBe(41);
     expect(body.password).toBeUndefined();
     expect(body.databaseUrl).toBeUndefined();
   });

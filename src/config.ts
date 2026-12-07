@@ -1,4 +1,6 @@
 import dotenv from 'dotenv';
+import { AuthConfig, buildAuthConfigFromEnv } from './auth/auth-config';
+
 dotenv.config();
 
 export interface AppConfig {
@@ -28,6 +30,7 @@ export interface AppConfig {
   presignedUploadExpirySeconds: number;
   presignedDownloadExpirySeconds: number;
   environment: 'development' | 'staging' | 'production' | 'test';
+  auth: AuthConfig;
 }
 
 const resolvedRegion = process.env.S3_REGION || process.env.AWS_REGION || 'us-east-005';
@@ -61,4 +64,5 @@ export const config: AppConfig = {
   presignedUploadExpirySeconds: parseInt(process.env.PRESIGNED_UPLOAD_EXPIRY_SECONDS || '900', 10),
   presignedDownloadExpirySeconds: parseInt(process.env.PRESIGNED_DOWNLOAD_EXPIRY_SECONDS || '300', 10),
   environment: (process.env.NODE_ENV as AppConfig['environment']) || 'development',
+  auth: buildAuthConfigFromEnv(),
 };

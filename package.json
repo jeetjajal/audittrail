@@ -12,6 +12,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
     "@aws-sdk/s3-request-presigner": "^3.1161.0",
+    "argon2": "^0.45.2",
     "dotenv": "^16.4.5",
     "fastify": "^4.26.2",
     "jose": "^5.2.3",

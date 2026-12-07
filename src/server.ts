@@ -4,6 +4,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { Pool } from 'pg';
 import { config } from './config';
+import { validateAuthConfig } from './auth/auth-config';
 import { dbPool, resolveTenantOrganization } from './middleware/tenant-context';
 import { verifyForgeInvocationToken } from './middleware/fit-verifier';
 import { healthRoutes } from './routes/health';
@@ -26,6 +27,8 @@ declare module 'fastify' {
 }
 
 export function buildServer(): FastifyInstance {
+  validateAuthConfig(config.auth);
+
   const app = Fastify({
     logger: {
       level: config.environment === 'production' ? 'info' : 'debug',
