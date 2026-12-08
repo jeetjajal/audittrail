@@ -13,8 +13,9 @@ import {
   AiSuggestion,
 } from '../types';
 
-const API_BASE = process.env.REACT_APP_API_URL || '/api/v1';
-const DEFAULT_TENANT_ID = process.env.REACT_APP_TENANT_ID || 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
+const runtimeEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
+const API_BASE = runtimeEnv?.REACT_APP_API_URL || '/api/v1';
+const DEFAULT_TENANT_ID = runtimeEnv?.REACT_APP_TENANT_ID || 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
 
 export class ApiClient {
   private static async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
