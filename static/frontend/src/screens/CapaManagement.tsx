@@ -1,297 +1,337 @@
-import React, { useEffect, useState } from 'react';
-import { StatusBadge, Modal } from '../components/Common';
-import { ScreenId } from '../components/Layout';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
-import { CAPA, CapaType, CapaRisk } from '../types';
+import { COLORS } from '../styles/theme';
+import { CAPA, CapaRisk, CapaStatus, CapaType, Incident } from '../types';
+import {
+  DataTable,
+  ErrorState,
+  LoadingState,
+  Modal,
+  PageHeader,
+  PermissionGuard,
+  SearchFilter,
+  SeverityBadge,
+  StatusBadge,
+} from '../components/Common';
+import { IconRefresh } from '../components/Icons';
 
 interface CapaManagementProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
 }
 
-export const CapaManagement: React.FC<CapaManagementProps> = ({ onNavigate }) => {
-  const [capas, setCapas] = useState<CAPA[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isModalOpen, setIsModalOpen] = useState(false);
+const ALL_CAPA_STATUSES: CapaStatus[] = [
+  'OPEN',
+  'ACTION_PLANNING',
+  'IMPLEMENTATION',
+  'VERIFICATION_PENDING',
+  'EFFECTIVENESS_REVIEW',
+  'CLOSED',
+  'CANCELLED',
+];
 
+export const CapaManagement: React.FC<CapaManagementProps> = ({ onNavigate }) => {
+  const { pushToast } = useAppContext();
+
+  const [capas, setCapas] = useState<CAPA[]>([]);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [riskFilter, setRiskFilter] = useState('ALL');
+
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [formData, setFormData] = useState({
     title: '',
-    problemStatement: '',
     capaType: 'CORRECTIVE' as CapaType,
     riskLevel: 'HIGH' as CapaRisk,
-    dueDate: new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString().split('T')[0],
+    problemStatement: '',
+    incidentId: '',
+    dueDate: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0],
   });
 
-  async function loadCapas() {
+  const loadCapas = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await ApiClient.getCapas();
-      setCapas(res.items || []);
+      const [capaRes, incRes] = await Promise.allSettled([
+        ApiClient.getCapas({ limit: '100' }),
+        ApiClient.getIncidents({ limit: '50' }),
+      ]);
+      if (capaRes.status === 'fulfilled') setCapas(capaRes.value.items || []);
+      else setError(capaRes.reason?.message || 'Failed to load CAPA registry');
+
+      if (incRes.status === 'fulfilled') setIncidents(incRes.value.items || []);
     } catch (err) {
-      console.error('Failed to load CAPA programs', err);
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     loadCapas();
-  }, []);
+  }, [loadCapas]);
 
-  async function handleCreateCapa(e: React.FormEvent) {
+  const handleCreateCapa = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreating(true);
     try {
-      await ApiClient.createCapa(formData);
-      setIsModalOpen(false);
+      const created = await ApiClient.createCapa({
+        title: formData.title.trim(),
+        capaType: formData.capaType,
+        riskLevel: formData.riskLevel,
+        problemStatement: formData.problemStatement.trim(),
+        incidentId: formData.incidentId || undefined,
+        dueDate: formData.dueDate,
+      });
+      setIsCreateOpen(false);
       setFormData({
         title: '',
-        problemStatement: '',
         capaType: 'CORRECTIVE',
         riskLevel: 'HIGH',
-        dueDate: new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString().split('T')[0],
+        problemStatement: '',
+        incidentId: '',
+        dueDate: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0],
       });
-      loadCapas();
+      pushToast({ type: 'success', title: 'CAPA Initiated', message: `${created.capa_number} created.` });
+      await loadCapas();
+      onNavigate('capa-actions', created.id);
     } catch (err) {
-      alert(`Failed to create CAPA: ${(err as Error).message}`);
+      pushToast({ type: 'error', title: 'CAPA Creation Failed', message: (err as Error).message });
+    } finally {
+      setCreating(false);
     }
-  }
+  };
 
-  const filtered = capas.filter((c) => {
-    const matchesStatus = statusFilter === 'ALL' || c.status === statusFilter;
-    const matchesSearch =
-      searchQuery === '' ||
-      c.capa_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.title.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesStatus && matchesSearch;
-  });
+  const filteredCapas = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return capas.filter((c) => {
+      if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+      if (riskFilter !== 'ALL' && c.risk_level !== riskFilter) return false;
+      if (q) {
+        const match =
+          c.capa_number.toLowerCase().includes(q) ||
+          c.title.toLowerCase().includes(q) ||
+          (c.incident_number || '').toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [capas, searchTerm, statusFilter, riskFilter]);
 
   return (
     <div>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <div>
-          <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#172B4D', margin: '0 0 6px 0' }}>
-            CAPA Management Registry (21 CFR § 820.100)
-          </h1>
-          <div style={{ fontSize: '13px', color: '#6B778C' }}>
-            Corrective and Preventive Action programs with DAG dependency verification and quantitative effectiveness gates.
-          </div>
-        </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          style={{
-            backgroundColor: '#0052CC',
-            color: '#FFFFFF',
-            border: 'none',
-            padding: '8px 16px',
-            borderRadius: '4px',
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          + Initiate New CAPA
-        </button>
-      </div>
+      <PageHeader
+        title="CAPA Management"
+        subtitle="Corrective & Preventive Actions with DAG dependency enforcement and effectiveness gates (21 CFR § 820.100)."
+        breadcrumbs={[{ label: 'Corrective Actions & Evidence' }, { label: 'CAPA Management' }]}
+        actions={
+          <>
+            <button type="button" className="at-btn at-btn-secondary" onClick={loadCapas}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+            <PermissionGuard>
+              <button type="button" className="at-btn at-btn-primary" onClick={() => setIsCreateOpen(true)}>
+                + Initiate New CAPA
+              </button>
+            </PermissionGuard>
+          </>
+        }
+      />
 
-      {/* Filter Toolbar */}
-      <div
-        style={{
-          backgroundColor: '#FFFFFF',
-          padding: '12px 16px',
-          borderRadius: '6px',
-          border: '1px solid #DFE1E6',
-          display: 'flex',
-          gap: '16px',
-          alignItems: 'center',
-          marginBottom: '16px',
-        }}
-      >
-        <input
-          type="text"
-          placeholder="Search by CAPA # or title..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          style={{
-            padding: '8px 12px',
-            borderRadius: '4px',
-            border: '1px solid #DFE1E6',
-            width: '280px',
-            fontSize: '13px',
-          }}
+      <div className="at-card" style={{ padding: '16px', marginBottom: '18px', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <SearchFilter
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder="Search by CAPA #, title, or linked Incident #..."
         />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-          <span style={{ color: '#6B778C', fontWeight: 600 }}>Status:</span>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ padding: '6px 10px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="OPEN">Open</option>
-            <option value="ACTION_PLANNING">Action Planning</option>
-            <option value="IMPLEMENTATION">Implementation</option>
-            <option value="EFFECTIVENESS_REVIEW">Effectiveness Review</option>
-            <option value="CLOSED">Closed</option>
-          </select>
-        </div>
-
-        <div style={{ marginLeft: 'auto', fontSize: '13px', color: '#6B778C' }}>
-          Showing <strong>{filtered.length}</strong> CAPA programs
-        </div>
+        <select
+          aria-label="CAPA Status Filter"
+          className="at-select"
+          style={{ width: '190px' }}
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="ALL">Status: All</option>
+          {ALL_CAPA_STATUSES.map((st) => (
+            <option key={st} value={st}>{st.replace(/_/g, ' ')}</option>
+          ))}
+        </select>
+        <select
+          aria-label="CAPA Risk Filter"
+          className="at-select"
+          style={{ width: '160px' }}
+          value={riskFilter}
+          onChange={(e) => setRiskFilter(e.target.value)}
+        >
+          <option value="ALL">Risk: All</option>
+          <option value="CRITICAL">CRITICAL</option>
+          <option value="HIGH">HIGH</option>
+          <option value="MEDIUM">MEDIUM</option>
+          <option value="LOW">LOW</option>
+        </select>
+        <span style={{ fontSize: '12.5px', color: COLORS.textSecondary, fontWeight: 500 }}>
+          Showing <strong>{filteredCapas.length}</strong> of {capas.length} CAPAs
+        </span>
       </div>
 
-      {/* Table */}
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#F4F5F7', borderBottom: '2px solid #EBECF0', textAlign: 'left', color: '#6B778C' }}>
-              <th style={{ padding: '10px 16px' }}>CAPA Number</th>
-              <th style={{ padding: '10px 16px' }}>Program Title</th>
-              <th style={{ padding: '10px 16px' }}>Type</th>
-              <th style={{ padding: '10px 16px' }}>Status</th>
-              <th style={{ padding: '10px 16px' }}>Risk Level</th>
-              <th style={{ padding: '10px 16px' }}>Due Date</th>
-              <th style={{ padding: '10px 16px' }}>Program Owner</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  Loading CAPA records...
-                </td>
-              </tr>
-            ) : filtered.length === 0 ? (
-              <tr>
-                <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  No CAPA programs found.
-                </td>
-              </tr>
-            ) : (
-              filtered.map((capa) => (
-                <tr
-                  key={capa.id}
-                  onClick={() => onNavigate('capa-actions', capa.id)}
-                  style={{ borderBottom: '1px solid #EBECF0', cursor: 'pointer', transition: 'background-color 0.1s' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F4F5F7')}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#FFFFFF')}
-                >
-                  <td style={{ padding: '12px 16px', fontWeight: 600, color: '#0052CC' }}>{capa.capa_number}</td>
-                  <td style={{ padding: '12px 16px', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                    {capa.title}
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#403294', backgroundColor: '#EAE6FF', padding: '2px 6px', borderRadius: '3px' }}>
-                      {capa.capa_type}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <StatusBadge type="status" value={capa.status} />
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <StatusBadge type="severity" value={capa.risk_level} />
-                  </td>
-                  <td style={{ padding: '12px 16px', color: '#6B778C' }}>
-                    {new Date(capa.due_date).toLocaleDateString()}
-                  </td>
-                  <td style={{ padding: '12px 16px', color: '#172B4D' }}>{capa.owner_name}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      {error && (
+        <div style={{ marginBottom: '16px' }}>
+          <ErrorState message={error} onRetry={loadCapas} />
+        </div>
+      )}
 
-      {/* Modal: Initiate CAPA */}
-      <Modal isOpen={isModalOpen} title="Initiate Corrective & Preventive Action Program" onClose={() => setIsModalOpen(false)}>
-        <form onSubmit={handleCreateCapa} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {loading ? (
+        <LoadingState message="Loading CAPA Registry..." />
+      ) : (
+        <div className="at-card" style={{ overflow: 'hidden' }}>
+          <DataTable
+            keyExtractor={(row) => row.id}
+            rows={filteredCapas}
+            onRowClick={(row) => onNavigate('capa-actions', row.id)}
+            emptyTitle="No matching CAPAs"
+            emptyDescription="Adjust filters or initiate a new CAPA program."
+            columns={[
+              {
+                key: 'capa_number',
+                header: 'CAPA #',
+                render: (row) => (
+                  <span className="at-mono" style={{ fontWeight: 700, color: COLORS.primary }}>
+                    {row.capa_number}
+                  </span>
+                ),
+              },
+              {
+                key: 'title',
+                header: 'Program Title',
+                render: (row) => (
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{row.title}</div>
+                    {row.incident_number && (
+                      <div className="at-mono" style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>
+                        Linked: {row.incident_number}
+                      </div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'capa_type',
+                header: 'Type',
+                render: (row) => <StatusBadge status={row.capa_type} />,
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                render: (row) => <StatusBadge status={row.status} />,
+              },
+              {
+                key: 'risk',
+                header: 'Risk',
+                render: (row) => <SeverityBadge severity={row.risk_level} />,
+              },
+              {
+                key: 'due_date',
+                header: 'Due Date',
+                render: (row) => (
+                  <span style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>
+                    {row.due_date ? new Date(row.due_date).toLocaleDateString() : '—'}
+                  </span>
+                ),
+              },
+              {
+                key: 'owner',
+                header: 'Owner',
+                render: (row) => <span style={{ fontSize: '12.5px' }}>{row.owner_name}</span>,
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      <Modal isOpen={isCreateOpen} title="Initiate New CAPA Program" onClose={() => setIsCreateOpen(false)} width="560px">
+        <form onSubmit={handleCreateCapa} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-              CAPA Program Title *
-            </label>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>CAPA Title *</label>
             <input
               type="text"
+              className="at-input"
               required
+              placeholder="e.g., Laser optics PM cadence & argon dew-point interlock"
               value={formData.title}
               onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-              placeholder="e.g. Ultrasonic Welder Acoustic Feedback Interlock Implementation"
-              style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
             />
           </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-                Program Type *
-              </label>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Type</label>
               <select
+                className="at-select"
                 value={formData.capaType}
                 onChange={(e) => setFormData({ ...formData, capaType: e.target.value as CapaType })}
-                style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
               >
-                <option value="CORRECTIVE">Corrective Action (Existing Non-Conformance)</option>
-                <option value="PREVENTIVE">Preventive Action (Risk Mitigation)</option>
+                <option value="CORRECTIVE">CORRECTIVE</option>
+                <option value="PREVENTIVE">PREVENTIVE</option>
               </select>
             </div>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-                Risk Classification *
-              </label>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Risk Level</label>
               <select
+                className="at-select"
                 value={formData.riskLevel}
                 onChange={(e) => setFormData({ ...formData, riskLevel: e.target.value as CapaRisk })}
-                style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
               >
-                <option value="CRITICAL">Critical</option>
-                <option value="HIGH">High</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="LOW">Low</option>
+                <option value="CRITICAL">CRITICAL</option>
+                <option value="HIGH">HIGH</option>
+                <option value="MEDIUM">MEDIUM</option>
+                <option value="LOW">LOW</option>
               </select>
             </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Target Due Date *</label>
+              <input
+                type="date"
+                className="at-input"
+                required
+                value={formData.dueDate}
+                onChange={(e) => setFormData({ ...formData, dueDate: e.target.value })}
+              />
+            </div>
           </div>
-
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-              Problem Statement *
-            </label>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Linked Incident (Optional)</label>
+            <select
+              className="at-select"
+              value={formData.incidentId}
+              onChange={(e) => setFormData({ ...formData, incidentId: e.target.value })}
+            >
+              <option value="">Standalone CAPA</option>
+              {incidents.map((inc) => (
+                <option key={inc.id} value={inc.id}>
+                  {inc.incident_number} — {inc.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Problem Statement *</label>
             <textarea
-              required
+              className="at-textarea"
               rows={3}
+              required
               value={formData.problemStatement}
               onChange={(e) => setFormData({ ...formData, problemStatement: e.target.value })}
-              placeholder="State the root cause failure mechanism and why corrective action is necessary..."
-              style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
             />
           </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-              Target Implementation Due Date *
-            </label>
-            <input
-              type="date"
-              required
-              value={formData.dueDate}
-              onChange={(e) => setFormData({ ...formData, dueDate: e.target.value })}
-              style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
-            />
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '12px' }}>
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(false)}
-              style={{ padding: '8px 16px', borderRadius: '4px', border: '1px solid #DFE1E6', backgroundColor: '#FFFFFF', cursor: 'pointer' }}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              style={{ padding: '8px 16px', borderRadius: '4px', border: 'none', backgroundColor: '#0052CC', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}
-            >
-              Initiate Program
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setIsCreateOpen(false)}>Cancel</button>
+            <button type="submit" className="at-btn at-btn-primary" disabled={creating}>
+              {creating ? 'Creating...' : 'Create CAPA'}
             </button>
           </div>
         </form>

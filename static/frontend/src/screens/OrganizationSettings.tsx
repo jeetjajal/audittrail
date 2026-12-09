@@ -1,256 +1,173 @@
-import React, { useEffect, useState } from 'react';
-import { StatusBadge } from '../components/Common';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
+import { COLORS, TYPOGRAPHY } from '../styles/theme';
+import { OrganizationProfile } from '../types';
+import { ErrorState, LoadingState, PageHeader, PermissionGuard, StatusBadge } from '../components/Common';
+import { IconBuilding, IconRefresh, IconShieldCheck } from '../components/Icons';
 
 export const OrganizationSettings: React.FC = () => {
-  const [org, setOrg] = useState<any>(null);
+  const { refreshShellData, pushToast } = useAppContext();
+
+  const [org, setOrg] = useState<OrganizationProfile | null>(null);
+  const [dbHealth, setDbHealth] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState({
-    name: '',
-    fdaEstablishmentId: '',
-  });
+  const [name, setName] = useState('');
+  const [fdaId, setFdaId] = useState('');
+  const [isoStandard, setIsoStandard] = useState('ISO 13485:2016');
+  const [isoCertNumber, setIsoCertNumber] = useState('');
+  const [isoValidUntil, setIsoValidUntil] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  async function loadOrganization() {
+  const loadSettings = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await ApiClient.getOrganization();
-      setOrg(data);
-      setFormData({
-        name: data.name || '',
-        fdaEstablishmentId: data.fda_establishment_id || '',
-      });
+      const [orgRes, dbRes] = await Promise.allSettled([
+        ApiClient.getOrganization(),
+        ApiClient.getDatabaseHealth(),
+      ]);
+      if (orgRes.status === 'fulfilled') {
+        const o = orgRes.value;
+        setOrg(o);
+        setName(o.name || '');
+        setFdaId(o.fda_establishment_id || '');
+        const firstIso = o.iso_certifications?.[0];
+        if (firstIso) {
+          setIsoStandard(firstIso.standard || 'ISO 13485:2016');
+          setIsoCertNumber(firstIso.certificateNumber || '');
+          setIsoValidUntil(firstIso.validUntil || '');
+        }
+      } else {
+        setError(orgRes.reason?.message || 'Unable to load organization settings');
+      }
+      if (dbRes.status === 'fulfilled') setDbHealth(dbRes.value);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    loadOrganization();
   }, []);
 
-  async function handleSave(e: React.FormEvent) {
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    setError(null);
-    setSuccessMsg(null);
     try {
-      const updated = await ApiClient.updateOrganization(formData);
-      setOrg({ ...org, ...updated });
-      setSuccessMsg('Organization profile updated and logged in the cryptographic audit trail.');
+      const isoCertifications = isoCertNumber.trim()
+        ? [{ standard: isoStandard, certificateNumber: isoCertNumber.trim(), validUntil: isoValidUntil || '2028-12-31' }]
+        : org?.iso_certifications;
+
+      await ApiClient.updateOrganization({
+        name: name.trim(),
+        fdaEstablishmentId: fdaId.trim() || undefined,
+        isoCertifications,
+      });
+      pushToast({ type: 'success', title: 'Organization Profile Updated' });
+      await loadSettings();
+      await refreshShellData();
     } catch (err) {
-      setError(`Failed to update organization: ${(err as Error).message}`);
+      pushToast({ type: 'error', title: 'Update Failed', message: (err as Error).message });
     } finally {
       setSaving(false);
     }
-  }
+  };
+
+  if (loading) return <LoadingState message="Loading Organization & Tenant Governance..." />;
+  if (error || !org) return <ErrorState message={error || 'Organization not found'} onRetry={loadSettings} />;
 
   return (
     <div>
-      {/* Header */}
-      <div style={{ marginBottom: '24px' }}>
-        <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#172B4D', margin: '0 0 6px 0' }}>
-          Organization & Regulatory Settings
-        </h1>
-        <div style={{ fontSize: '13px', color: '#6B778C' }}>
-          Manage multi-tenant configuration, Jira Cloud workspace bindings, and FDA establishment credentials.
-        </div>
-      </div>
+      <PageHeader
+        title="Organization Settings"
+        subtitle="Tenant identity, FDA/ISO medical device registrations, and PostgreSQL RLS governance."
+        breadcrumbs={[{ label: 'Administration' }, { label: 'Organization' }]}
+        actions={
+          <button type="button" className="at-btn at-btn-secondary" onClick={loadSettings}>
+            <IconRefresh size={14} />
+            <span>Refresh</span>
+          </button>
+        }
+      />
 
-      {loading && (
-        <div style={{ padding: '30px', textAlign: 'center', color: '#6B778C', fontSize: '13px' }}>
-          Loading organization profile and regulatory configuration...
-        </div>
-      )}
+      <form onSubmit={handleSave} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
+        <section className="at-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <IconBuilding size={18} color={COLORS.primary} />
+            <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: 0 }}>Tenant & Regulatory Registration</h2>
+          </div>
 
-      {error && (
-        <div
-          style={{
-            backgroundColor: '#FFEBE6',
-            color: '#DE350B',
-            padding: '12px 16px',
-            borderRadius: '4px',
-            marginBottom: '20px',
-            fontSize: '13px',
-          }}
-        >
-          {error}
-        </div>
-      )}
+          <div>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Legal Organization Name *</label>
+            <input type="text" className="at-input" required value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
 
-      {successMsg && (
-        <div
-          style={{
-            backgroundColor: '#E3FCEF',
-            color: '#006644',
-            padding: '12px 16px',
-            borderRadius: '4px',
-            marginBottom: '20px',
-            fontSize: '13px',
-          }}
-        >
-          ✓ {successMsg}
-        </div>
-      )}
+          <div>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>FDA Establishment Identifier (FEI)</label>
+            <input type="text" className="at-input at-mono" value={fdaId} onChange={(e) => setFdaId(e.target.value)} />
+          </div>
 
-      {org && !loading && (
-        <form onSubmit={handleSave}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginBottom: '24px' }}>
-            {/* Tenant Profile Card */}
-            <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', padding: '20px' }}>
-              <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700, color: '#172B4D' }}>
-                Tenant Identity & Atlassian Cloud Mapping
-              </h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#6B778C', marginBottom: '4px' }}>
-                    Organization Legal Name:
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px', fontSize: '13px' }}
-                  />
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Organization Tenant UUID:</span>
-                  <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '2px 6px', borderRadius: '3px' }}>
-                    {org.id}
-                  </code>
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Atlassian Installation ID:</span>
-                  <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '2px 6px', borderRadius: '3px' }}>
-                    {org.atlassian_installation_id}
-                  </code>
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Atlassian Cloud Site ID:</span>
-                  <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '2px 6px', borderRadius: '3px' }}>
-                    {org.atlassian_cloud_id}
-                  </code>
-                </div>
-              </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>ISO Standard</label>
+              <input type="text" className="at-input" value={isoStandard} onChange={(e) => setIsoStandard(e.target.value)} />
             </div>
-
-            {/* Regulatory Registrations Card */}
-            <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', padding: '20px' }}>
-              <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 700, color: '#172B4D' }}>
-                Medical Device Regulatory Registrations
-              </h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#6B778C', marginBottom: '4px' }}>
-                    FDA Establishment Registration Number (FEI):
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.fdaEstablishmentId}
-                    onChange={(e) => setFormData({ ...formData, fdaEstablishmentId: e.target.value })}
-                    style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px', fontSize: '13px' }}
-                  />
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Medical Device Portfolio:</span>
-                  <strong style={{ color: '#172B4D' }}>{org.totalDevices} Registered Medical Devices</strong>
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Active Qualified Users:</span>
-                  <strong style={{ color: '#172B4D' }}>{org.totalActiveUsers} Clinical Personnel</strong>
-                </div>
-                <div>
-                  <span style={{ color: '#6B778C', display: 'block', marginBottom: '2px' }}>Tenant Multi-Tenancy Engine:</span>
-                  <StatusBadge status="ACTIVE" />
-                  <span style={{ fontSize: '12px', color: '#00875A', marginLeft: '8px', fontWeight: 600 }}>
-                    PostgreSQL 18.6 RLS Active
-                  </span>
-                </div>
-              </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Certificate #</label>
+              <input type="text" className="at-input at-mono" value={isoCertNumber} onChange={(e) => setIsoCertNumber(e.target.value)} />
             </div>
           </div>
 
-          {/* Retention Configuration Card (Security & Compliance Critical) */}
-          <div
-            style={{
-              backgroundColor: '#FFFFFF',
-              borderRadius: '6px',
-              border: '1px solid #DFE1E6',
-              padding: '20px',
-              marginBottom: '24px',
-            }}
-          >
-            <h3 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700, color: '#172B4D' }}>
-              Data Retention & WORM Compliance (21 CFR § 820.180 & FDA QMSR)
-            </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px', fontSize: '13px' }}>
-              <div style={{ backgroundColor: '#F4F5F7', padding: '12px 16px', borderRadius: '4px' }}>
-                <span style={{ color: '#6B778C', display: 'block', fontSize: '11px', fontWeight: 600 }}>
-                  MANDATORY RETENTION PERIOD
-                </span>
-                <strong style={{ fontSize: '16px', color: '#172B4D' }}>
-                  {org.retentionPolicy ? org.retentionPolicy.minimumYears : 10} Years
-                </strong>
-                <div style={{ fontSize: '11px', color: '#6B778C', marginTop: '4px' }}>
-                  Equivalent to expected device lifespan + 2 years
-                </div>
-              </div>
+          <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}`, fontSize: '12px' }}>
+            <div><strong>Tenant UUID:</strong> <span className="at-mono">{org.id}</span></div>
+            <div style={{ marginTop: '4px' }}><strong>Atlassian Cloud ID:</strong> <span className="at-mono">{org.atlassian_cloud_id || 'Not linked'}</span></div>
+            <div style={{ marginTop: '4px' }}><strong>Registered Devices:</strong> {org.totalDevices ?? 0} • <strong>Active Personnel:</strong> {org.totalActiveUsers ?? 0}</div>
+          </div>
 
-              <div style={{ backgroundColor: '#F4F5F7', padding: '12px 16px', borderRadius: '4px' }}>
-                <span style={{ color: '#6B778C', display: 'block', fontSize: '11px', fontWeight: 600 }}>
-                  AWS S3 OBJECT LOCK MODE
-                </span>
-                <strong style={{ fontSize: '16px', color: '#0052CC' }}>
-                  {org.retentionPolicy ? org.retentionPolicy.objectLockMode : 'GOVERNANCE'}
-                </strong>
-                <div style={{ fontSize: '11px', color: '#6B778C', marginTop: '4px' }}>
-                  Enforced via S3 Presigned WORM API headers
-                </div>
-              </div>
+          <PermissionGuard>
+            <div>
+              <button type="submit" className="at-btn at-btn-primary" disabled={saving}>
+                {saving ? 'Saving...' : 'Save Organization Profile'}
+              </button>
+            </div>
+          </PermissionGuard>
+        </section>
 
-              <div style={{ backgroundColor: '#F4F5F7', padding: '12px 16px', borderRadius: '4px' }}>
-                <span style={{ color: '#6B778C', display: 'block', fontSize: '11px', fontWeight: 600 }}>
-                  IMMUTABLE AUDIT LEDGER
-                </span>
-                <strong style={{ fontSize: '16px', color: '#00875A' }}>
-                  ACTIVE (SHA-256)
-                </strong>
-                <div style={{ fontSize: '11px', color: '#6B778C', marginTop: '4px' }}>
-                  Modifications & deletions blocked by DB triggers
-                </div>
-              </div>
+        <section className="at-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <IconShieldCheck size={18} color={COLORS.success} />
+            <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: 0 }}>Security, RLS & Evidence Retention</h2>
+          </div>
+
+          <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}`, fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Retention Standard</span>
+              <strong>{org.retentionPolicy?.standard || '21 CFR Part 820 / QMSR'}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Minimum Retention</span>
+              <strong>{org.retentionPolicy?.minimumYears ?? 10} Years</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Object Lock Mode</span>
+              <StatusBadge status={org.retentionPolicy?.storageWormEnabled ? org.retentionPolicy.objectLockMode : 'CONFIGURED (UNLOCKED)'} />
             </div>
           </div>
 
-          {/* Action Bar */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
-            <button
-              type="submit"
-              disabled={saving}
-              style={{
-                backgroundColor: '#0052CC',
-                color: '#FFFFFF',
-                border: 'none',
-                padding: '10px 20px',
-                borderRadius: '4px',
-                fontWeight: 600,
-                fontSize: '13px',
-                cursor: 'pointer',
-              }}
-            >
-              {saving ? 'Updating Organization...' : 'Save Organization Profile'}
-            </button>
-          </div>
-        </form>
-      )}
+          {dbHealth && (
+            <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: COLORS.successSoft, border: '1px solid #BBF7D0', fontSize: '12.5px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div><strong>Database:</strong> {dbHealth.databaseName} ({dbHealth.postgresVersion || 'PostgreSQL'})</div>
+              <div><strong>Application Role:</strong> <span className="at-mono">{dbHealth.applicationRole}</span></div>
+              <div><strong>RLS Enforcement:</strong> {dbHealth.rlsEnforcedTables} / {dbHealth.totalTables} tables enforced • Latency {dbHealth.latencyMs}ms</div>
+            </div>
+          )}
+        </section>
+      </form>
     </div>
   );
 };

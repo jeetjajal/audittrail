@@ -1,344 +1,960 @@
-import React, { useEffect, useState } from 'react';
-import { StatusBadge, Modal } from '../components/Common';
-import { ScreenId } from '../components/Layout';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
-import { Incident, IncidentSeverity, IncidentStatus } from '../types';
+import { COLORS, TYPOGRAPHY } from '../styles/theme';
+import { CAPA, Incident, IncidentSeverity, IncidentStatus } from '../types';
+import {
+  ActivityTimeline,
+  DataTable,
+  DateRangePicker,
+  ErrorState,
+  LoadingState,
+  Modal,
+  PageHeader,
+  PermissionGuard,
+  SearchFilter,
+  SeverityBadge,
+  SlideOverDrawer,
+  StatusBadge,
+} from '../components/Common';
+import { IconCheckCircle, IconExternalLink, IconGitBranch, IconRefresh } from '../components/Icons';
 
 interface IncidentManagementProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
 }
 
-export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNavigate }) => {
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isModalOpen, setIsModalOpen] = useState(false);
+const ALL_INCIDENT_STATUSES: IncidentStatus[] = [
+  'DRAFT',
+  'SUBMITTED',
+  'TRIAGED',
+  'CONTAINMENT_ACTIVE',
+  'INVESTIGATING',
+  'RCA_REVIEW',
+  'CAPA_EVALUATION',
+  'CAPA_PENDING',
+  'APPROVAL_PENDING',
+  'CLOSED',
+  'REOPENED',
+  'CANCELLED',
+];
 
-  // New Incident Form State
-  const [formData, setFormData] = useState({
+export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNavigate }) => {
+  const { users, hasPermission, pushToast } = useAppContext();
+
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [capas, setCapas] = useState<CAPA[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters
+  const [searchTerm, setSearchTerm] = useState('');
+  const [productClassFilter, setProductClassFilter] = useState('ALL');
+  const [severityFilter, setSeverityFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [investigatorFilter, setInvestigatorFilter] = useState('ALL');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+
+  // Create Modal
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createForm, setCreateForm] = useState({
     title: '',
     description: '',
+    severity: 'CRITICAL' as IncidentSeverity,
     source: 'PRODUCTION_LINE',
-    severity: 'MAJOR' as IncidentSeverity,
     occurrenceDate: new Date().toISOString().split('T')[0],
+    patientImpactLevel: 'NO_PATIENT_IMPACT',
+    rpnScore: '',
     isMdrReportable: false,
     mdrRationale: '',
-    patientImpactLevel: 'NO_PATIENT_IMPACT',
-    rpnScore: 180,
-    deviceId: 'd1000000-0000-0000-0000-000000000001',
-    lotId: 'l1000000-0000-0000-0000-000000000001',
-    quantityAffected: 1,
   });
 
-  async function loadIncidents() {
+  // Right-Side Detail Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
+  const [drawerEvidence, setDrawerEvidence] = useState<any[]>([]);
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'containment' | 'mdr' | 'investigation' | 'evidence' | 'history'>('overview');
+
+  // Drawer actions
+  const [assigneeId, setAssigneeId] = useState('');
+  const [assignNotes, setAssignNotes] = useState('');
+  const [transitionTo, setTransitionTo] = useState<IncidentStatus>('INVESTIGATING');
+  const [transitionReason, setTransitionReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const loadIncidents = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await ApiClient.getIncidents();
-      setIncidents(res.items || []);
+      const [incRes, capaRes] = await Promise.allSettled([
+        ApiClient.getIncidents({ limit: '100' }),
+        ApiClient.getCapas({ limit: '100' }),
+      ]);
+      if (incRes.status === 'fulfilled') {
+        setIncidents(incRes.value.items || []);
+      } else {
+        setError(incRes.reason?.message || 'Failed to load incidents');
+      }
+      if (capaRes.status === 'fulfilled') {
+        setCapas(capaRes.value.items || []);
+      }
     } catch (err) {
-      console.error('Failed to load incidents', err);
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     loadIncidents();
-  }, []);
+  }, [loadIncidents]);
 
-  async function handleCreateIncident(e: React.FormEvent) {
-    e.preventDefault();
+  const openIncidentDrawer = async (incidentId: string) => {
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setDrawerTab('overview');
     try {
-      await ApiClient.createIncident({
-        title: formData.title,
-        description: formData.description,
-        source: formData.source,
-        severity: formData.severity,
-        occurrenceDate: formData.occurrenceDate,
-        isMdrReportable: formData.isMdrReportable,
-        mdrRationale: formData.mdrRationale,
-        patientImpactLevel: formData.patientImpactLevel,
-        rpnScore: formData.rpnScore,
-        devices: [
-          {
-            deviceId: formData.deviceId,
-            lotId: formData.lotId,
-            quantityAffected: formData.quantityAffected,
-          },
-        ],
-      });
-      setIsModalOpen(false);
-      loadIncidents();
+      const [detail, evRes] = await Promise.allSettled([
+        ApiClient.getIncident(incidentId),
+        ApiClient.getIncidentEvidence(incidentId),
+      ]);
+      if (detail.status === 'fulfilled') {
+        setSelectedIncident(detail.value);
+        setAssigneeId(detail.value.assigned_to_id || '');
+        setTransitionTo(detail.value.status === 'SUBMITTED' ? 'INVESTIGATING' : detail.value.status);
+      }
+      if (evRes.status === 'fulfilled') {
+        setDrawerEvidence(evRes.value.items || []);
+      }
     } catch (err) {
-      alert(`Failed to create incident: ${(err as Error).message}`);
+      pushToast({ type: 'error', title: 'Error Loading Incident', message: (err as Error).message });
+    } finally {
+      setDrawerLoading(false);
     }
-  }
+  };
 
-  const filteredIncidents = incidents.filter((inc) => {
-    const matchesSeverity = severityFilter === 'ALL' || inc.severity === severityFilter;
-    const matchesStatus = statusFilter === 'ALL' || inc.status === statusFilter;
-    const matchesSearch =
-      searchQuery === '' ||
-      inc.incident_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inc.title.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesSeverity && matchesStatus && matchesSearch;
-  });
+  const handleCreateIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    try {
+      const created = await ApiClient.createIncident({
+        title: createForm.title.trim(),
+        description: createForm.description.trim(),
+        source: createForm.source,
+        severity: createForm.severity,
+        occurrenceDate: new Date(createForm.occurrenceDate).toISOString(),
+        patientImpactLevel: createForm.patientImpactLevel,
+        rpnScore: createForm.rpnScore ? parseInt(createForm.rpnScore, 10) : undefined,
+        isMdrReportable: createForm.isMdrReportable,
+        mdrRationale: createForm.isMdrReportable ? createForm.mdrRationale.trim() : undefined,
+      });
+      setIsCreateOpen(false);
+      setCreateForm({
+        title: '',
+        description: '',
+        severity: 'CRITICAL',
+        source: 'PRODUCTION_LINE',
+        occurrenceDate: new Date().toISOString().split('T')[0],
+        patientImpactLevel: 'NO_PATIENT_IMPACT',
+        rpnScore: '',
+        isMdrReportable: false,
+        mdrRationale: '',
+      });
+      pushToast({ type: 'success', title: 'Incident Created', message: `${created.incidentNumber} logged.` });
+      await loadIncidents();
+      await openIncidentDrawer(created.incidentId);
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Incident Creation Failed', message: (err as Error).message });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleAssign = async () => {
+    if (!selectedIncident || !assigneeId) return;
+    setActionBusy(true);
+    try {
+      await ApiClient.assignIncident(selectedIncident.id, assigneeId, assignNotes.trim() || undefined);
+      setAssignNotes('');
+      pushToast({ type: 'success', title: 'Investigator Assigned' });
+      await openIncidentDrawer(selectedIncident.id);
+      await loadIncidents();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Assignment Failed', message: (err as Error).message });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleTransition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedIncident || !transitionReason.trim()) return;
+    setActionBusy(true);
+    try {
+      await ApiClient.transitionIncident(selectedIncident.id, transitionTo, transitionReason.trim());
+      setTransitionReason('');
+      pushToast({ type: 'success', title: 'Status Transition Recorded', message: `Transitioned to ${transitionTo}` });
+      await openIncidentDrawer(selectedIncident.id);
+      await loadIncidents();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Transition Rejected', message: (err as Error).message });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const filteredIncidents = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return incidents.filter((inc) => {
+      if (severityFilter !== 'ALL' && inc.severity !== severityFilter) return false;
+      if (statusFilter !== 'ALL' && inc.status !== statusFilter) return false;
+      if (investigatorFilter !== 'ALL' && (inc.assigned_to_name || '') !== investigatorFilter) return false;
+
+      if (productClassFilter !== 'ALL') {
+        const classes = (inc.devices || []).map((d) => (d.classification || '').toUpperCase());
+        if (!classes.some((c) => c.includes(productClassFilter))) return false;
+      }
+
+      if (startDate && inc.occurrence_date && inc.occurrence_date.slice(0, 10) < startDate) return false;
+      if (endDate && inc.occurrence_date && inc.occurrence_date.slice(0, 10) > endDate) return false;
+
+      if (q) {
+        const udis = (inc.devices || []).map((d) => `${d.udi_di} ${d.lot_number || ''}`).join(' ').toLowerCase();
+        const matches =
+          inc.incident_number.toLowerCase().includes(q) ||
+          inc.title.toLowerCase().includes(q) ||
+          udis.includes(q);
+        if (!matches) return false;
+      }
+      return true;
+    });
+  }, [incidents, searchTerm, productClassFilter, severityFilter, statusFilter, investigatorFilter, startDate, endDate]);
+
+  const relatedCapas = useMemo(() => {
+    if (!selectedIncident) return [];
+    return capas.filter(
+      (c) => c.incident_id === selectedIncident.id || c.incident_number === selectedIncident.incident_number
+    );
+  }, [capas, selectedIncident]);
 
   return (
     <div>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <div>
-          <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#172B4D', margin: '0 0 6px 0' }}>
-            Quality Incident & Non-Conformance Registry
-          </h1>
-          <div style={{ fontSize: '13px', color: '#6B778C' }}>
-            Track, triage, and contain clinical non-conformances per FDA QMSR 21 CFR § 820.65 and ISO 13485:2016.
-          </div>
-        </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          style={{
-            backgroundColor: '#0052CC',
-            color: '#FFFFFF',
-            border: 'none',
-            padding: '8px 16px',
-            borderRadius: '4px',
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          + Log New Incident
-        </button>
-      </div>
+      <PageHeader
+        title="Incident Management"
+        subtitle="Track, investigate and manage quality incidents."
+        breadcrumbs={[{ label: 'Quality Operations' }, { label: 'Incident Management' }]}
+        actions={
+          <>
+            <button type="button" className="at-btn at-btn-secondary" onClick={loadIncidents}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+            <PermissionGuard>
+              <button
+                type="button"
+                className="at-btn at-btn-primary"
+                onClick={() => setIsCreateOpen(true)}
+              >
+                + New Incident
+              </button>
+            </PermissionGuard>
+          </>
+        }
+      />
 
-      {/* Filter Toolbar */}
-      <div
-        style={{
-          backgroundColor: '#FFFFFF',
-          padding: '12px 16px',
-          borderRadius: '6px',
-          border: '1px solid #DFE1E6',
-          display: 'flex',
-          gap: '16px',
-          alignItems: 'center',
-          marginBottom: '16px',
-        }}
-      >
-        <input
-          type="text"
-          placeholder="Search by incident # or title..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          style={{
-            padding: '8px 12px',
-            borderRadius: '4px',
-            border: '1px solid #DFE1E6',
-            width: '280px',
-            fontSize: '13px',
-          }}
-        />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-          <span style={{ color: '#6B778C', fontWeight: 600 }}>Severity:</span>
+      {/* Multi-Facet Filter Bar */}
+      <div className="at-card" style={{ padding: '16px', marginBottom: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <SearchFilter
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Search by Incident ID, title, UDI, or Lot Number..."
+            minWidth="260px"
+          />
           <select
+            aria-label="Product Classification"
+            className="at-select"
+            style={{ width: '165px' }}
+            value={productClassFilter}
+            onChange={(e) => setProductClassFilter(e.target.value)}
+          >
+            <option value="ALL">Class: All Devices</option>
+            <option value="CLASS_I">Class I</option>
+            <option value="CLASS_II">Class II</option>
+            <option value="CLASS_III">Class III</option>
+          </select>
+          <select
+            aria-label="Severity Filter"
+            className="at-select"
+            style={{ width: '150px' }}
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
-            style={{ padding: '6px 10px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
           >
-            <option value="ALL">All Severities</option>
-            <option value="CRITICAL">Critical</option>
-            <option value="MAJOR">Major</option>
-            <option value="MINOR">Minor</option>
-            <option value="NEGLIGIBLE">Negligible</option>
+            <option value="ALL">Severity: All</option>
+            <option value="CRITICAL">CRITICAL</option>
+            <option value="MAJOR">MAJOR</option>
+            <option value="MINOR">MINOR</option>
+            <option value="NEGLIGIBLE">NEGLIGIBLE</option>
           </select>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-          <span style={{ color: '#6B778C', fontWeight: 600 }}>Status:</span>
           <select
+            aria-label="Incident Status Filter"
+            className="at-select"
+            style={{ width: '185px' }}
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ padding: '6px 10px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
           >
-            <option value="ALL">All Statuses</option>
-            <option value="SUBMITTED">Submitted</option>
-            <option value="CONTAINMENT_ACTIVE">Containment Active</option>
-            <option value="INVESTIGATING">Investigating</option>
-            <option value="CLOSED">Closed</option>
+            <option value="ALL">Status: All</option>
+            {ALL_INCIDENT_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {st.replace(/_/g, ' ')}
+              </option>
+            ))}
           </select>
         </div>
 
-        <div style={{ marginLeft: 'auto', fontSize: '13px', color: '#6B778C' }}>
-          Showing <strong>{filteredIncidents.length}</strong> incidents
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <select
+              aria-label="Assigned Investigator Filter"
+              className="at-select"
+              style={{ width: '210px' }}
+              value={investigatorFilter}
+              onChange={(e) => setInvestigatorFilter(e.target.value)}
+            >
+              <option value="ALL">Investigator: All</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.full_name}>
+                  {u.full_name}
+                </option>
+              ))}
+            </select>
+            <DateRangePicker
+              startDate={startDate}
+              endDate={endDate}
+              onStartChange={setStartDate}
+              onEndChange={setEndDate}
+            />
+          </div>
+          <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, fontWeight: 500 }}>
+            Showing <strong>{filteredIncidents.length}</strong> of {incidents.length} incidents
+          </div>
         </div>
       </div>
 
-      {/* Incident Table */}
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#F4F5F7', borderBottom: '2px solid #EBECF0', textAlign: 'left', color: '#6B778C' }}>
-              <th style={{ padding: '10px 16px' }}>Incident Number</th>
-              <th style={{ padding: '10px 16px' }}>Title</th>
-              <th style={{ padding: '10px 16px' }}>Severity</th>
-              <th style={{ padding: '10px 16px' }}>Status</th>
-              <th style={{ padding: '10px 16px' }}>RPN</th>
-              <th style={{ padding: '10px 16px' }}>MDR Flag</th>
-              <th style={{ padding: '10px 16px' }}>Occurrence Date</th>
-              <th style={{ padding: '10px 16px' }}>Assigned To</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  Loading clinical quality incidents...
-                </td>
-              </tr>
-            ) : filteredIncidents.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  No incidents matching your filter criteria.
-                </td>
-              </tr>
-            ) : (
-              filteredIncidents.map((inc) => (
-                <tr
-                  key={inc.id}
-                  onClick={() => onNavigate('incident-details', inc.id)}
-                  style={{
-                    borderBottom: '1px solid #EBECF0',
-                    cursor: 'pointer',
-                    transition: 'background-color 0.1s',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F4F5F7')}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#FFFFFF')}
-                >
-                  <td style={{ padding: '12px 16px', fontWeight: 600, color: '#0052CC' }}>{inc.incident_number}</td>
-                  <td style={{ padding: '12px 16px', maxWidth: '320px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                    {inc.title}
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <StatusBadge type="severity" value={inc.severity} />
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <StatusBadge type="status" value={inc.status} />
-                  </td>
-                  <td style={{ padding: '12px 16px', fontWeight: 600 }}>{inc.rpn_score || 'N/A'}</td>
-                  <td style={{ padding: '12px 16px' }}>
-                    {inc.is_mdr_reportable ? (
-                      <span style={{ color: '#DE350B', fontWeight: 700, fontSize: '11px', backgroundColor: '#FFEBE6', padding: '2px 6px', borderRadius: '3px' }}>
-                        MDR REPORTABLE
-                      </span>
-                    ) : (
-                      <span style={{ color: '#6B778C', fontSize: '12px' }}>Non-MDR</span>
-                    )}
-                  </td>
-                  <td style={{ padding: '12px 16px', color: '#6B778C' }}>
-                    {new Date(inc.occurrence_date).toLocaleDateString()}
-                  </td>
-                  <td style={{ padding: '12px 16px', color: '#172B4D' }}>
-                    {inc.assigned_to_name || <span style={{ color: '#8993A4', fontStyle: 'italic' }}>Unassigned</span>}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      {error && (
+        <div style={{ marginBottom: '16px' }}>
+          <ErrorState message={error} onRetry={loadIncidents} />
+        </div>
+      )}
 
-      {/* Modal: Log New Incident */}
-      <Modal isOpen={isModalOpen} title="Intake New Quality Incident" onClose={() => setIsModalOpen(false)} width="650px">
-        <form onSubmit={handleCreateIncident} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {loading ? (
+        <LoadingState message="Loading Incident Registry..." />
+      ) : (
+        <div className="at-card" style={{ overflow: 'hidden' }}>
+          <DataTable
+            keyExtractor={(row) => row.id}
+            rows={filteredIncidents}
+            onRowClick={(row) => openIncidentDrawer(row.id)}
+            emptyTitle="No matching incidents"
+            emptyDescription="Clear active filters or click + New Incident to log a non-conformance."
+            columns={[
+              {
+                key: 'incident_number',
+                header: 'Incident ID',
+                render: (row) => (
+                  <div>
+                    <div className="at-mono" style={{ fontWeight: 700, color: COLORS.primary }}>
+                      {row.incident_number}
+                    </div>
+                    <div style={{ fontSize: '11px', color: COLORS.textSecondary }}>
+                      {row.occurrence_date ? new Date(row.occurrence_date).toLocaleDateString() : '—'}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'title',
+                header: 'Title & Source',
+                render: (row) => (
+                  <div>
+                    <div style={{ fontWeight: 600, color: COLORS.textMain }}>{row.title}</div>
+                    <div style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>
+                      {row.source?.replace(/_/g, ' ')} {row.is_mdr_reportable ? '• MDR Reportable' : ''}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'severity',
+                header: 'Severity',
+                render: (row) => <SeverityBadge severity={row.severity} />,
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                render: (row) => <StatusBadge status={row.status} />,
+              },
+              {
+                key: 'assigned',
+                header: 'Investigator',
+                render: (row) => (
+                  <span style={{ fontSize: '12.5px', color: row.assigned_to_name ? COLORS.textMain : COLORS.textSecondary }}>
+                    {row.assigned_to_name || 'Unassigned'}
+                  </span>
+                ),
+              },
+              {
+                key: 'actions',
+                header: 'Actions',
+                render: (row) => (
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="at-btn at-btn-secondary"
+                      style={{ padding: '4px 10px', fontSize: '12px' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openIncidentDrawer(row.id);
+                      }}
+                    >
+                      Inspect
+                    </button>
+                    <button
+                      type="button"
+                      className="at-btn at-btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: '12px' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('root-cause', row.id);
+                      }}
+                      title="Open RCA Workspace"
+                    >
+                      <IconGitBranch size={14} />
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* Right-Side Incident Detail Drawer */}
+      <SlideOverDrawer
+        isOpen={drawerOpen}
+        title={selectedIncident ? `${selectedIncident.incident_number} — ${selectedIncident.title}` : 'Incident Record'}
+        subtitle={
+          selectedIncident
+            ? `Reported ${new Date(selectedIncident.created_at).toLocaleString()} by ${selectedIncident.reported_by_name || 'QA Intake'}`
+            : undefined
+        }
+        onClose={() => setDrawerOpen(false)}
+        width="700px"
+      >
+        {drawerLoading || !selectedIncident ? (
+          <LoadingState message="Loading incident details & traceability..." />
+        ) : (
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-              Incident Title *
-            </label>
+            {/* Top Quick Actions */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '14px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <SeverityBadge severity={selectedIncident.severity} />
+                <StatusBadge status={selectedIncident.status} />
+                {selectedIncident.is_mdr_reportable && <StatusBadge status="MDR REPORTABLE" />}
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="at-btn at-btn-secondary"
+                  style={{ padding: '6px 10px', fontSize: '12px' }}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onNavigate('incident-details', selectedIncident.id);
+                  }}
+                >
+                  <IconExternalLink size={13} />
+                  <span>Full View</span>
+                </button>
+                <button
+                  type="button"
+                  className="at-btn at-btn-primary"
+                  style={{ padding: '6px 10px', fontSize: '12px' }}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onNavigate('root-cause', selectedIncident.id);
+                  }}
+                >
+                  <IconGitBranch size={13} />
+                  <span>Open RCA</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 6 Drawer Tabs */}
+            <div style={{ display: 'flex', gap: '4px', borderBottom: `1px solid ${COLORS.border}`, marginBottom: '16px', overflowX: 'auto' }}>
+              {(
+                [
+                  { id: 'overview', label: 'Overview' },
+                  { id: 'containment', label: 'Containment' },
+                  { id: 'mdr', label: 'MDR Screening' },
+                  { id: 'investigation', label: 'Investigation' },
+                  { id: 'evidence', label: `Evidence (${drawerEvidence.length})` },
+                  { id: 'history', label: 'History' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`at-tab-btn ${drawerTab === t.id ? 'active' : ''}`}
+                  onClick={() => setDrawerTab(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Tab 1: Overview */}
+            {drawerTab === 'overview' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
+                  <div style={TYPOGRAPHY.metadata}>Description</div>
+                  <p style={{ margin: '6px 0 0 0', fontSize: '13.5px', lineHeight: 1.55 }}>{selectedIncident.description}</p>
+                </div>
+
+                {/* Device Traceability */}
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>Affected Device & Lot Traceability</div>
+                  {(selectedIncident.devices || []).length === 0 ? (
+                    <div style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>No device/lot records linked to this incident.</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {selectedIncident.devices!.map((dev) => (
+                        <div
+                          key={dev.id}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            border: `1px solid ${COLORS.border}`,
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                            gap: '8px',
+                            fontSize: '12.5px',
+                          }}
+                        >
+                          <div>
+                            <strong>Model:</strong> {dev.device_model} ({dev.classification})
+                          </div>
+                          <div>
+                            <strong>UDI:</strong> <span className="at-mono">{dev.udi_di}</span>
+                          </div>
+                          <div>
+                            <strong>Lot #:</strong> <span className="at-mono">{dev.lot_number || '—'}</span>
+                          </div>
+                          <div>
+                            <strong>Qty Affected:</strong> {dev.quantity_affected}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Investigator Assignment */}
+                <PermissionGuard>
+                  <div style={{ padding: '14px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>Assign Investigator</div>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <select
+                        className="at-select"
+                        style={{ flex: '1 1 200px' }}
+                        value={assigneeId}
+                        onChange={(e) => setAssigneeId(e.target.value)}
+                      >
+                        <option value="">Select authorized personnel...</option>
+                        {users
+                          .filter((u) => u.is_active)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.full_name} ({u.job_title || 'QA'})
+                            </option>
+                          ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="at-input"
+                        style={{ flex: '1 1 180px' }}
+                        placeholder="Assignment notes (optional)"
+                        value={assignNotes}
+                        onChange={(e) => setAssignNotes(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="at-btn at-btn-primary"
+                        disabled={!assigneeId || actionBusy}
+                        onClick={handleAssign}
+                      >
+                        Assign
+                      </button>
+                    </div>
+                  </div>
+                </PermissionGuard>
+
+                {/* Status Transition */}
+                <PermissionGuard>
+                  <form onSubmit={handleTransition} style={{ padding: '14px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>Lifecycle Status Transition</div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <select
+                        className="at-select"
+                        value={transitionTo}
+                        onChange={(e) => setTransitionTo(e.target.value as IncidentStatus)}
+                      >
+                        {ALL_INCIDENT_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st.replace(/_/g, ' ')}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="at-input"
+                        required
+                        placeholder="Mandatory 21 CFR Part 11 reason for status change..."
+                        value={transitionReason}
+                        onChange={(e) => setTransitionReason(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" className="at-btn at-btn-secondary" disabled={actionBusy || !hasPermission()}>
+                          Commit Transition
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </PermissionGuard>
+              </div>
+            )}
+
+            {/* Tab 2: Containment */}
+            {drawerTab === 'containment' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '10px' }}>SOP Containment Gate Checklist</div>
+                  {(() => {
+                    const qRecords = selectedIncident.quarantineRecords || [];
+                    const totalQuarantined = qRecords.reduce((acc, r) => acc + (r.quantity_quarantined || 0), 0);
+                    const hasQuarantine = qRecords.length > 0;
+                    const hasMdrDecision = selectedIncident.is_mdr_reportable !== undefined;
+                    const invApproved = (selectedIncident.investigations || []).some((inv) => inv.status === 'APPROVED');
+                    const checks = [
+                      {
+                        done: totalQuarantined > 0,
+                        label: hasQuarantine
+                          ? `${totalQuarantined} units quarantined across ${qRecords.length} hold record(s).`
+                          : 'No quarantined units recorded yet.',
+                      },
+                      {
+                        done: hasQuarantine,
+                        label: hasQuarantine
+                          ? `Quarantine reference recorded (${qRecords.map((q) => q.quarantine_number).join(', ')}).`
+                          : 'Quarantine hold reference pending.',
+                      },
+                      {
+                        done: hasMdrDecision,
+                        label: `FDA MDR screening recorded (${selectedIncident.is_mdr_reportable ? 'Reportable' : 'Non-Reportable'}).`,
+                      },
+                      {
+                        done: invApproved,
+                        label: invApproved ? 'Investigation approved.' : 'Investigation approval pending.',
+                      },
+                    ];
+
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {checks.map((c, idx) => (
+                          <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                            <IconCheckCircle size={16} color={c.done ? COLORS.success : COLORS.borderStrong} />
+                            <span style={{ color: c.done ? COLORS.textMain : COLORS.textSecondary }}>{c.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {(selectedIncident.quarantineRecords || []).length === 0 ? (
+                  <div style={{ fontSize: '13px', color: COLORS.textSecondary }}>
+                    No physical inventory quarantine records exist in PostgreSQL for this incident.
+                  </div>
+                ) : (
+                  selectedIncident.quarantineRecords!.map((q) => (
+                    <div key={q.id} style={{ padding: '12px 14px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                        <span className="at-mono" style={{ fontWeight: 700 }}>{q.quarantine_number}</span>
+                        <StatusBadge status={q.status} />
+                      </div>
+                      <div style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>
+                        Lot <strong className="at-mono">{q.lot_number}</strong> • {q.quantity_quarantined} units • {q.quarantine_location}
+                      </div>
+                      <div style={{ fontSize: '12.5px', marginTop: '4px' }}>{q.reason}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* Tab 3: MDR Screening */}
+            {drawerTab === 'mdr' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ padding: '14px', borderRadius: '8px', border: `1px solid ${COLORS.border}`, backgroundColor: selectedIncident.is_mdr_reportable ? COLORS.criticalSoft : COLORS.surfaceMuted }}>
+                  <div style={TYPOGRAPHY.metadata}>FDA 21 CFR Part 803 MDR Reportability</div>
+                  <div style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px', color: selectedIncident.is_mdr_reportable ? COLORS.critical : COLORS.textMain }}>
+                    {selectedIncident.is_mdr_reportable ? 'MDR REPORTABLE (30-Day / 5-Day Clock Applicable)' : 'Not Marked MDR Reportable'}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                  <div className="at-card" style={{ padding: '12px' }}>
+                    <div style={TYPOGRAPHY.metadata}>Patient Impact Level</div>
+                    <div style={{ fontWeight: 600, marginTop: '4px' }}>{selectedIncident.patient_impact_level?.replace(/_/g, ' ')}</div>
+                  </div>
+                  <div className="at-card" style={{ padding: '12px' }}>
+                    <div style={TYPOGRAPHY.metadata}>Risk Priority Number (RPN)</div>
+                    <div className="at-mono" style={{ fontWeight: 700, fontSize: '16px', marginTop: '4px' }}>{selectedIncident.rpn_score ?? 'Not scored'}</div>
+                  </div>
+                </div>
+                <div className="at-card" style={{ padding: '14px' }}>
+                  <div style={TYPOGRAPHY.metadata}>Clinical / Regulatory Rationale</div>
+                  <div style={{ marginTop: '4px', fontSize: '13px' }}>
+                    {selectedIncident.mdr_reportability_rationale || 'No separate MDR rationale documented.'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 4: Investigation & Related CAPAs */}
+            {drawerTab === 'investigation' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                    <strong style={{ fontSize: '13.5px' }}>Linked Investigations</strong>
+                    <button
+                      type="button"
+                      className="at-btn at-btn-primary"
+                      style={{ padding: '6px 10px', fontSize: '12px' }}
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        onNavigate('root-cause', selectedIncident.id);
+                      }}
+                    >
+                      Open RCA Workspace
+                    </button>
+                  </div>
+                  {(selectedIncident.investigations || []).length === 0 ? (
+                    <div style={{ fontSize: '13px', color: COLORS.textSecondary }}>No investigation started yet.</div>
+                  ) : (
+                    selectedIncident.investigations!.map((inv) => (
+                      <div key={inv.id} style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}`, marginBottom: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontWeight: 600 }}>{inv.methodology.replace(/_/g, ' ')}</span>
+                          <StatusBadge status={inv.status} />
+                        </div>
+                        <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, marginTop: '4px' }}>{inv.summary}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div>
+                  <strong style={{ fontSize: '13.5px', display: 'block', marginBottom: '8px' }}>Related CAPAs</strong>
+                  {relatedCapas.length === 0 ? (
+                    <div style={{ fontSize: '13px', color: COLORS.textSecondary }}>No CAPA linked to this incident.</div>
+                  ) : (
+                    relatedCapas.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setDrawerOpen(false);
+                          onNavigate('capa-actions', c.id);
+                        }}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          border: `1px solid ${COLORS.border}`,
+                          backgroundColor: '#FFFFFF',
+                          cursor: 'pointer',
+                          marginBottom: '8px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <div>
+                          <div className="at-mono" style={{ fontWeight: 700, color: COLORS.primary }}>{c.capa_number}</div>
+                          <div style={{ fontSize: '12.5px', color: COLORS.textMain }}>{c.title}</div>
+                        </div>
+                        <StatusBadge status={c.status} />
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Tab 5: Evidence */}
+            {drawerTab === 'evidence' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {drawerEvidence.length === 0 ? (
+                  <div style={{ fontSize: '13px', color: COLORS.textSecondary }}>
+                    No controlled evidence documents attached to this incident.
+                  </div>
+                ) : (
+                  drawerEvidence.map((ev) => (
+                    <div key={ev.attachment_id || ev.document_id} style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 600 }}>{ev.file_name || ev.title}</span>
+                        <StatusBadge status={ev.virus_scan_status || 'CLEAN'} />
+                      </div>
+                      <div className="at-mono" style={{ fontSize: '11.5px', color: COLORS.textSecondary, marginTop: '4px' }}>
+                        {ev.document_code} • v{ev.version_number} • SHA-256: {(ev.sha256_checksum || '').slice(0, 16)}...
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* Tab 6: History */}
+            {drawerTab === 'history' && (
+              <ActivityTimeline
+                emptyText="No status transitions logged yet."
+                entries={(selectedIncident.statusHistory || []).map((h) => ({
+                  id: h.id,
+                  title: `${h.from_status || 'INTAKE'} -> ${h.to_status}`,
+                  subtitle: h.reason_for_change,
+                  actor: h.changed_by_name,
+                  timestamp: h.created_at,
+                  badge: h.to_status,
+                }))}
+              />
+            )}
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      {/* New Incident Modal */}
+      <Modal isOpen={isCreateOpen} title="Intake New Quality Incident" onClose={() => setIsCreateOpen(false)} width="580px">
+        <form onSubmit={handleCreateIncident} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Incident Title *</label>
             <input
               type="text"
+              className="at-input"
               required
-              value={formData.title}
-              onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-              placeholder="e.g. Telemetry RF communication loss during pacing check"
-              style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
+              placeholder="e.g., Laser weld porosity detected on Lot L-992A"
+              value={createForm.title}
+              onChange={(e) => setCreateForm({ ...createForm, title: e.target.value })}
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-                Severity Level *
-              </label>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Severity *</label>
               <select
-                value={formData.severity}
-                onChange={(e) => setFormData({ ...formData, severity: e.target.value as IncidentSeverity })}
-                style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
+                className="at-select"
+                value={createForm.severity}
+                onChange={(e) => setCreateForm({ ...createForm, severity: e.target.value as IncidentSeverity })}
               >
-                <option value="CRITICAL">Critical (Direct Patient Risk / Device Malfunction)</option>
-                <option value="MAJOR">Major (Performance Degradation)</option>
-                <option value="MINOR">Minor (Cosmetic / Packaging Defect)</option>
-                <option value="NEGLIGIBLE">Negligible</option>
+                <option value="CRITICAL">CRITICAL</option>
+                <option value="MAJOR">MAJOR</option>
+                <option value="MINOR">MINOR</option>
+                <option value="NEGLIGIBLE">NEGLIGIBLE</option>
               </select>
             </div>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-                Source Channel *
-              </label>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Source *</label>
               <select
-                value={formData.source}
-                onChange={(e) => setFormData({ ...formData, source: e.target.value })}
-                style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
+                className="at-select"
+                value={createForm.source}
+                onChange={(e) => setCreateForm({ ...createForm, source: e.target.value })}
               >
-                <option value="CUSTOMER_COMPLAINT">Customer Complaint (Clinical)</option>
-                <option value="PRODUCTION_LINE">Production Cleanroom Line</option>
-                <option value="INTERNAL_AUDIT">Internal Quality Audit</option>
-                <option value="SERVICE_REPORT">Field Service Report</option>
+                <option value="PRODUCTION_LINE">Production Line</option>
+                <option value="CUSTOMER_COMPLAINT">Customer Complaint</option>
+                <option value="INTERNAL_AUDIT">Internal Audit</option>
+                <option value="SUPPLIER_NC">Supplier NC</option>
+                <option value="SERVICE_REPORT">Service Report</option>
+                <option value="CLINICAL_TRIAL">Clinical Trial</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Occurrence Date *</label>
+              <input
+                type="date"
+                className="at-input"
+                required
+                value={createForm.occurrenceDate}
+                onChange={(e) => setCreateForm({ ...createForm, occurrenceDate: e.target.value })}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Patient Impact</label>
+              <select
+                className="at-select"
+                value={createForm.patientImpactLevel}
+                onChange={(e) => setCreateForm({ ...createForm, patientImpactLevel: e.target.value })}
+              >
+                <option value="NO_PATIENT_IMPACT">No Patient Impact</option>
+                <option value="MINOR_INJURY_TRANSIENT">Minor Injury (Transient)</option>
+                <option value="SERIOUS_INJURY_REVERSIBLE">Serious Injury (Reversible)</option>
+                <option value="LIFE_THREATENING_PERMANENT">Life Threatening / Permanent</option>
+                <option value="DEATH">Death</option>
               </select>
             </div>
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>
-              Detailed Clinical / Non-Conformance Description *
-            </label>
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Detailed Description *</label>
             <textarea
+              className="at-textarea"
+              rows={3}
               required
-              rows={4}
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Provide objective clinical evidence and manufacturing observation details..."
-              style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #DFE1E6', fontSize: '13px' }}
+              placeholder="Describe observed non-conformance, affected batch/lot, and immediate containment..."
+              value={createForm.description}
+              onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
             />
           </div>
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600 }}>
             <input
               type="checkbox"
-              id="mdrCheck"
-              checked={formData.isMdrReportable}
-              onChange={(e) => setFormData({ ...formData, isMdrReportable: e.target.checked })}
+              checked={createForm.isMdrReportable}
+              onChange={(e) => setCreateForm({ ...createForm, isMdrReportable: e.target.checked })}
             />
-            <label htmlFor="mdrCheck" style={{ fontSize: '13px', fontWeight: 600, color: '#172B4D' }}>
-              Potential Medical Device Reportable (FDA 21 CFR Part 803 / EU MDR Article 87)
-            </label>
-          </div>
+            <span>Flag as FDA 21 CFR Part 803 MDR Reportable</span>
+          </label>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '16px' }}>
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(false)}
-              style={{ padding: '8px 16px', borderRadius: '4px', border: '1px solid #DFE1E6', backgroundColor: '#FFFFFF', cursor: 'pointer' }}
-            >
+          {createForm.isMdrReportable && (
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>MDR Screening Rationale</label>
+              <input
+                type="text"
+                className="at-input"
+                value={createForm.mdrRationale}
+                onChange={(e) => setCreateForm({ ...createForm, mdrRationale: e.target.value })}
+                placeholder="Document reportability rationale..."
+              />
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setIsCreateOpen(false)}>
               Cancel
             </button>
-            <button
-              type="submit"
-              style={{ padding: '8px 16px', borderRadius: '4px', border: 'none', backgroundColor: '#0052CC', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}
-            >
-              Submit Incident Intake
+            <button type="submit" className="at-btn at-btn-primary" disabled={creating}>
+              {creating ? 'Logging...' : 'Create Incident'}
             </button>
           </div>
         </form>

@@ -1,8 +1,17 @@
 export type IncidentSeverity = 'NEGLIGIBLE' | 'MINOR' | 'MAJOR' | 'CRITICAL';
-export type IncidentStatus = 
-  | 'DRAFT' | 'SUBMITTED' | 'TRIAGED' | 'CONTAINMENT_ACTIVE' 
-  | 'INVESTIGATING' | 'RCA_REVIEW' | 'CAPA_EVALUATION' 
-  | 'CAPA_PENDING' | 'APPROVAL_PENDING' | 'CLOSED' | 'REOPENED' | 'CANCELLED';
+export type IncidentStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'TRIAGED'
+  | 'CONTAINMENT_ACTIVE'
+  | 'INVESTIGATING'
+  | 'RCA_REVIEW'
+  | 'CAPA_EVALUATION'
+  | 'CAPA_PENDING'
+  | 'APPROVAL_PENDING'
+  | 'CLOSED'
+  | 'REOPENED'
+  | 'CANCELLED';
 
 export interface Incident {
   id: string;
@@ -19,8 +28,12 @@ export interface Incident {
   rpn_score?: number;
   jira_issue_key?: string;
   reported_by_name?: string;
+  reported_by_email?: string;
+  assigned_to_id?: string;
   assigned_to_name?: string;
+  assigned_to_email?: string;
   created_at: string;
+  closed_at?: string;
   devices?: IncidentDevice[];
   statusHistory?: StatusHistoryItem[];
   quarantineRecords?: QuarantineRecord[];
@@ -65,12 +78,13 @@ export interface Investigation {
   incident_id: string;
   incident_number?: string;
   incident_title?: string;
+  incident_severity?: IncidentSeverity;
   lead_investigator_name: string;
   lead_investigator_email?: string;
   methodology: 'FIVE_WHYS' | 'FISHBONE' | 'HYBRID' | 'FAULT_TREE';
   summary: string;
   containment_actions?: string;
-  status: 'IN_PROGRESS' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  status: 'IN_PROGRESS' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'ROOT_CAUSE_IDENTIFIED' | 'COMPLETED';
   started_at: string;
   completed_at?: string;
   fiveWhys?: FiveWhysStep[];
@@ -83,6 +97,7 @@ export interface FiveWhysStep {
   step_number: number;
   why_question: string;
   answer: string;
+  evidence_document_id?: string;
   created_at: string;
 }
 
@@ -92,6 +107,7 @@ export interface FishboneNode {
   factor: string;
   is_primary_cause: boolean;
   notes?: string;
+  created_at?: string;
 }
 
 export interface RootCause {
@@ -105,7 +121,14 @@ export interface RootCause {
 }
 
 export type CapaType = 'CORRECTIVE' | 'PREVENTIVE';
-export type CapaStatus = 'OPEN' | 'ACTION_PLANNING' | 'IMPLEMENTATION' | 'VERIFICATION_PENDING' | 'EFFECTIVENESS_REVIEW' | 'CLOSED' | 'CANCELLED';
+export type CapaStatus =
+  | 'OPEN'
+  | 'ACTION_PLANNING'
+  | 'IMPLEMENTATION'
+  | 'VERIFICATION_PENDING'
+  | 'EFFECTIVENESS_REVIEW'
+  | 'CLOSED'
+  | 'CANCELLED';
 export type CapaRisk = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
 export interface CAPA {
@@ -121,10 +144,17 @@ export interface CAPA {
   due_date: string;
   created_at: string;
   closed_at?: string;
+  incident_id?: string;
   incident_number?: string;
   incident_title?: string;
+  incident_severity?: IncidentSeverity;
   actions?: CAPAAction[];
-  dependencies?: Array<{ action_id: string; depends_on_action_id: string; action_number: number; depends_on_action_number: number }>;
+  dependencies?: Array<{
+    action_id: string;
+    depends_on_action_id: string;
+    action_number: number;
+    depends_on_action_number: number;
+  }>;
   effectivenessReviews?: EffectivenessReview[];
 }
 
@@ -133,6 +163,7 @@ export interface CAPAAction {
   action_number: number;
   action_type: string;
   description: string;
+  assignee_id?: string;
   assignee_name: string;
   due_date: string;
   status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'VERIFIED' | 'SUPERSEDED';
@@ -164,9 +195,16 @@ export interface ControlledDocument {
   active_sha256?: string;
   active_mime_type?: string;
   active_s3_uri?: string;
+  active_file_size_bytes?: number;
   is_locked: boolean;
   created_at: string;
   versions?: DocumentVersion[];
+  attachments?: Array<{
+    id: string;
+    entity_type: string;
+    entity_id: string;
+    created_at: string;
+  }>;
 }
 
 export interface DocumentVersion {
@@ -202,8 +240,10 @@ export interface AuditEvent {
   entity_name: string;
   entity_id: string;
   action: string;
+  actor_id?: string;
   actor_name?: string;
   actor_email?: string;
+  correlation_id?: string;
   reason_for_change: string;
   previous_event_hash: string;
   event_hash: string;
@@ -221,7 +261,82 @@ export interface AiSuggestion {
     confidenceScore?: number;
     recommendedVerificationMethod?: string;
     rationale?: string;
+    evidenceReference?: string;
   };
   human_review_status: 'PENDING_REVIEW' | 'ACCEPTED' | 'REJECTED' | 'MODIFIED';
   created_at: string;
+}
+
+export interface AnalyticsOverview {
+  incidents: {
+    total: number;
+    critical: number;
+    major: number;
+    minor: number;
+    open: number;
+    investigating: number;
+    closed: number;
+    mdrReportable: number;
+  };
+  capas: {
+    total: number;
+    open: number;
+    inProgress: number;
+    closed: number;
+    highRisk: number;
+    overdue: number;
+    effectivenessRatePercent: number;
+  };
+  investigations: {
+    total: number;
+    active: number;
+    completed: number;
+  };
+  monthlyTrends: Array<{
+    month: string;
+    incidentCount: number;
+    criticalCount: number;
+  }>;
+  queryPeriod: {
+    startDate: string | null;
+    endDate: string | null;
+  };
+}
+
+export interface OrganizationProfile {
+  id: string;
+  name: string;
+  slug: string;
+  atlassian_cloud_id?: string;
+  atlassian_installation_id?: string;
+  fda_establishment_id?: string;
+  iso_certifications?: Array<{
+    standard: string;
+    certificateNumber: string;
+    validUntil: string;
+  }>;
+  is_active: boolean;
+  created_at: string;
+  updated_at?: string;
+  totalDevices?: number;
+  totalActiveUsers?: number;
+  retentionPolicy?: {
+    standard: string;
+    minimumYears: number;
+    objectLockMode: string;
+    storageWormEnabled: boolean;
+  };
+}
+
+export interface AppUser {
+  id: string;
+  atlassian_account_id?: string;
+  email: string;
+  full_name: string;
+  job_title?: string;
+  department?: string;
+  is_active: boolean;
+  created_at: string;
+  roles?: Array<{ id: string; code: string; name: string }>;
+  permissions?: string[];
 }

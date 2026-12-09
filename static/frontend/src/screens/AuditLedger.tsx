@@ -1,218 +1,407 @@
-import React, { useEffect, useState } from 'react';
-import { StatusBadge, Modal } from '../components/Common';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
+import { COLORS } from '../styles/theme';
 import { AuditEvent } from '../types';
+import {
+  AuditEventDetails,
+  DataTable,
+  DateRangePicker,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  SearchFilter,
+  SlideOverDrawer,
+  StatusBadge,
+} from '../components/Common';
+import { IconAlertTriangle, IconRefresh, IconShieldCheck } from '../components/Icons';
 
 export const AuditLedger: React.FC = () => {
+  const { tenantId, pushToast } = useAppContext();
+
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [verifying, setVerifying] = useState(false);
-  const [verificationResult, setVerificationResult] = useState<{
-    isValid: boolean;
-    total: number;
-    checkedAt: string;
-  } | null>({ isValid: true, total: 3, checkedAt: new Date().toLocaleTimeString() });
+  const [error, setError] = useState<string | null>(null);
 
+  // Filters
+  const [searchTerm, setSearchTerm] = useState('');
+  const [userFilter, setUserFilter] = useState('ALL');
+  const [actionFilter, setActionFilter] = useState('ALL');
+  const [entityFilter, setEntityFilter] = useState('ALL');
+  const [sequenceSearch, setSequenceSearch] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [pageOffset, setPageOffset] = useState(0);
+  const pageSize = 50;
+
+  // Chain Verification State — NEVER defaults to Verified!
+  const [verifying, setVerifying] = useState(false);
+  const [verifyState, setVerifyState] = useState<{
+    status: 'UNVERIFIED' | 'VERIFIED' | 'BROKEN' | 'ERROR';
+    totalEventsVerified: number;
+    fromSeq?: number;
+    toSeq?: number;
+    brokenSequenceNumber?: number;
+    failureReason?: string;
+    checkedAt?: string;
+  }>({
+    status: 'UNVERIFIED',
+    totalEventsVerified: 0,
+  });
+
+  // Detail Drawer
   const [selectedEvent, setSelectedEvent] = useState<AuditEvent | null>(null);
 
-  async function loadAuditLog() {
+  const loadEvents = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await ApiClient.getAuditEvents(50, 0);
+      const res = await ApiClient.getAuditEvents(
+        pageSize,
+        pageOffset,
+        entityFilter !== 'ALL' ? entityFilter : undefined
+      );
       setEvents(res.events || []);
     } catch (err) {
-      console.error('Failed to load audit events', err);
+      setError((err as Error).message || 'Unable to load audit events.');
     } finally {
       setLoading(false);
     }
-  }
+  }, [pageOffset, entityFilter]);
 
   useEffect(() => {
-    loadAuditLog();
-  }, []);
+    loadEvents();
+  }, [loadEvents]);
 
-  async function handleVerifyChain() {
+  const handleVerifyChain = async () => {
     setVerifying(true);
     try {
-      const res = await ApiClient.verifyAuditLedger(1, 1000);
-      setVerificationResult({
-        isValid: res.isValid,
-        total: res.totalEventsVerified,
-        checkedAt: new Date().toLocaleTimeString(),
+      const latestSeq = events.reduce((max, e) => Math.max(max, e.sequence_number), 1000);
+      const toSeq = Math.max(1000, latestSeq);
+      const res = await ApiClient.verifyAuditLedger(1, toSeq);
+      setVerifyState({
+        status: res.isValid ? 'VERIFIED' : 'BROKEN',
+        totalEventsVerified: res.totalEventsVerified,
+        fromSeq: 1,
+        toSeq,
+        brokenSequenceNumber: res.brokenSequenceNumber,
+        failureReason: res.failureReason,
+        checkedAt: new Date().toISOString(),
       });
-      alert(
-        res.isValid
-          ? `✓ Cryptographic Audit Chain Verified! All ${res.totalEventsVerified} sequential SHA-256 blocks are 100% unbroken.`
-          : `⚠️ TAMPER DETECTED: Discrepancy at sequence ${res.brokenSequenceNumber}: ${res.failureReason}`
-      );
+      pushToast({
+        type: res.isValid ? 'success' : 'error',
+        title: res.isValid ? 'Cryptographic Chain Verified' : 'Integrity Anomaly Detected',
+        message: res.isValid
+          ? `${res.totalEventsVerified} blocks verified across sequence #1–#${toSeq}.`
+          : res.failureReason || `Broken at sequence #${res.brokenSequenceNumber}`,
+      });
     } catch (err) {
-      alert(`Verification check error: ${(err as Error).message}`);
+      setVerifyState({
+        status: 'ERROR',
+        totalEventsVerified: 0,
+        failureReason: (err as Error).message,
+        checkedAt: new Date().toISOString(),
+      });
+      pushToast({ type: 'error', title: 'Verification Request Failed', message: (err as Error).message });
     } finally {
       setVerifying(false);
     }
-  }
+  };
+
+  const uniqueActors = useMemo(() => {
+    const names = new Set<string>();
+    events.forEach((e) => {
+      if (e.actor_name) names.add(e.actor_name);
+    });
+    return Array.from(names).sort();
+  }, [events]);
+
+  const uniqueActions = useMemo(() => {
+    const actions = new Set<string>();
+    events.forEach((e) => actions.add(e.action));
+    return Array.from(actions).sort();
+  }, [events]);
+
+  const filteredEvents = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const seqQ = sequenceSearch.trim();
+    return events.filter((e) => {
+      if (userFilter !== 'ALL' && (e.actor_name || 'System') !== userFilter) return false;
+      if (actionFilter !== 'ALL' && e.action !== actionFilter) return false;
+      if (seqQ && !String(e.sequence_number).includes(seqQ)) return false;
+      if (startDate && e.created_at.slice(0, 10) < startDate) return false;
+      if (endDate && e.created_at.slice(0, 10) > endDate) return false;
+      if (q) {
+        const hit =
+          e.entity_id.toLowerCase().includes(q) ||
+          e.entity_name.toLowerCase().includes(q) ||
+          (e.reason_for_change || '').toLowerCase().includes(q) ||
+          (e.event_hash || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [events, searchTerm, userFilter, actionFilter, sequenceSearch, startDate, endDate]);
+
+  const latestSeq = events[0]?.sequence_number ?? 0;
+
+  const bannerStyle =
+    verifyState.status === 'VERIFIED'
+      ? { bg: COLORS.successSoft, border: '#BBF7D0', accent: COLORS.success }
+      : verifyState.status === 'BROKEN' || verifyState.status === 'ERROR'
+        ? { bg: COLORS.criticalSoft, border: '#FECACA', accent: COLORS.critical }
+        : { bg: COLORS.warningSoft, border: '#FDE68A', accent: COLORS.warning };
 
   return (
     <div>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <div>
-          <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#172B4D', margin: '0 0 6px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>⛓️</span> Tamper-Evident Cryptographic Audit Ledger
-          </h1>
-          <div style={{ fontSize: '13px', color: '#6B778C' }}>
-            Immutable append-only ledger enforcing FDA 21 CFR § 11.10(e) with SHA-256 cryptographic hash chaining.
-          </div>
-        </div>
-        <button
-          onClick={handleVerifyChain}
-          disabled={verifying}
-          style={{
-            backgroundColor: '#0052CC',
-            color: '#FFFFFF',
-            border: 'none',
-            padding: '8px 18px',
-            borderRadius: '4px',
-            fontWeight: 600,
-            cursor: verifying ? 'not-allowed' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-          }}
-        >
-          {verifying ? 'Verifying Hashes...' : '🔒 Verify Cryptographic Chain'}
-        </button>
-      </div>
+      <PageHeader
+        title="Tamper-Evident Audit Ledger"
+        subtitle="Complete, chronological and verifiable audit records."
+        breadcrumbs={[{ label: 'Compliance & Audit' }, { label: 'Audit Ledger' }]}
+        actions={
+          <>
+            <button type="button" className="at-btn at-btn-secondary" onClick={loadEvents}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              className="at-btn at-btn-primary"
+              disabled={verifying}
+              onClick={handleVerifyChain}
+            >
+              <IconShieldCheck size={15} />
+              <span>{verifying ? 'Verifying Chain...' : 'Verify Cryptographic Chain'}</span>
+            </button>
+          </>
+        }
+      />
 
-      {/* Verification Status Banner */}
-      {verificationResult && (
-        <div
-          style={{
-            backgroundColor: verificationResult.isValid ? '#E3FCEF' : '#FFEBE6',
-            border: `1px solid ${verificationResult.isValid ? '#ABF5D1' : '#FFBDAD'}`,
-            borderRadius: '6px',
-            padding: '16px 20px',
-            marginBottom: '20px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '24px' }}>{verificationResult.isValid ? '🛡️' : '🚨'}</span>
-            <div>
-              <div style={{ fontSize: '14px', fontWeight: 700, color: verificationResult.isValid ? '#006644' : '#DE350B' }}>
-                {verificationResult.isValid ? 'CRYPTOGRAPHIC INTEGRITY CONFIRMED: 100% UNBROKEN CHAIN' : 'INTEGRITY BREACH: TAMPER DETECTED'}
-              </div>
-              <div style={{ fontSize: '12px', color: '#505F79' }}>
-                Verified {verificationResult.total} sequential tenant audit blocks using RFC 8785 JSON Canonicalization Scheme (JCS).
-              </div>
+      {/* Chain Status Banner — strictly reflects actual backend verification */}
+      <div
+        className="at-card"
+        style={{
+          padding: '16px 20px',
+          marginBottom: '18px',
+          backgroundColor: bannerStyle.bg,
+          borderColor: bannerStyle.border,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '16px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {verifyState.status === 'VERIFIED' ? (
+            <IconShieldCheck size={22} color={bannerStyle.accent} />
+          ) : (
+            <IconAlertTriangle size={22} color={bannerStyle.accent} />
+          )}
+          <div>
+            <div style={{ fontSize: '14px', fontWeight: 700, color: COLORS.textMain }}>
+              {verifyState.status === 'UNVERIFIED' && 'Verification Pending • Run Cryptographic Chain Check'}
+              {verifyState.status === 'VERIFIED' && 'Unbroken Chain • RFC 8785 JCS'}
+              {verifyState.status === 'BROKEN' && `Chain Tampering / Gap Detected at Sequence #${verifyState.brokenSequenceNumber ?? '?'}`}
+              {verifyState.status === 'ERROR' && 'Verification Request Failed'}
+            </div>
+            <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, marginTop: '2px' }}>
+              {verifyState.status === 'VERIFIED' &&
+                `Verified ${verifyState.totalEventsVerified} blocks (Range #${verifyState.fromSeq}–#${verifyState.toSeq}) • Checked ${new Date(verifyState.checkedAt!).toLocaleString()}`}
+              {verifyState.status === 'UNVERIFIED' &&
+                `Latest visible sequence: #${latestSeq} • Tenant ${tenantId.slice(0, 8)}... • Click "Verify Cryptographic Chain" to validate SHA-256 links.`}
+              {(verifyState.status === 'BROKEN' || verifyState.status === 'ERROR') &&
+                (verifyState.failureReason || 'Cryptographic chain verification did not pass.')}
             </div>
           </div>
-          <span style={{ fontSize: '12px', color: '#6B778C' }}>
-            Last Verified: <strong>{verificationResult.checkedAt}</strong>
-          </span>
+        </div>
+        <StatusBadge status={verifyState.status} />
+      </div>
+
+      {/* Multi-Facet Audit Filters */}
+      <div className="at-card" style={{ padding: '16px', marginBottom: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <SearchFilter
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Search by Object ID, entity, reason, or hash..."
+            minWidth="240px"
+          />
+          <select aria-label="User Filter" className="at-select" style={{ width: '180px' }} value={userFilter} onChange={(e) => setUserFilter(e.target.value)}>
+            <option value="ALL">User: All Actors</option>
+            {uniqueActors.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+          <select aria-label="Action Type Filter" className="at-select" style={{ width: '165px' }} value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
+            <option value="ALL">Action: All</option>
+            {uniqueActions.map((act) => (
+              <option key={act} value={act}>{act}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Record Type Filter"
+            className="at-select"
+            style={{ width: '185px' }}
+            value={entityFilter}
+            onChange={(e) => {
+              setPageOffset(0);
+              setEntityFilter(e.target.value);
+            }}
+          >
+            <option value="ALL">Record Type: All</option>
+            <option value="incidents">incidents</option>
+            <option value="investigations">investigations</option>
+            <option value="capas">capas</option>
+            <option value="capa_actions">capa_actions</option>
+            <option value="documents">documents</option>
+            <option value="electronic_signatures">electronic_signatures</option>
+            <option value="approval_workflows">approval_workflows</option>
+            <option value="users">users</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              className="at-input at-mono"
+              style={{ width: '140px' }}
+              placeholder="Sequence #"
+              value={sequenceSearch}
+              onChange={(e) => setSequenceSearch(e.target.value)}
+            />
+            <DateRangePicker
+              startDate={startDate}
+              endDate={endDate}
+              onStartChange={setStartDate}
+              onEndChange={setEndDate}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>
+              Showing <strong>{filteredEvents.length}</strong> events
+            </span>
+            <button
+              type="button"
+              className="at-btn at-btn-secondary"
+              style={{ padding: '4px 10px', fontSize: '12px' }}
+              disabled={pageOffset === 0}
+              onClick={() => setPageOffset((p) => Math.max(0, p - pageSize))}
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              className="at-btn at-btn-secondary"
+              style={{ padding: '4px 10px', fontSize: '12px' }}
+              disabled={events.length < pageSize}
+              onClick={() => setPageOffset((p) => p + pageSize)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div style={{ marginBottom: '16px' }}>
+          <ErrorState message={error} onRetry={loadEvents} />
         </div>
       )}
 
-      {/* Ledger Table */}
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#F4F5F7', borderBottom: '2px solid #EBECF0', textAlign: 'left', color: '#6B778C' }}>
-              <th style={{ padding: '10px 14px' }}>Seq #</th>
-              <th style={{ padding: '10px 14px' }}>Entity</th>
-              <th style={{ padding: '10px 14px' }}>Action</th>
-              <th style={{ padding: '10px 14px' }}>Reason for Change</th>
-              <th style={{ padding: '10px 14px' }}>Previous Block Hash</th>
-              <th style={{ padding: '10px 14px' }}>Current Event Hash</th>
-              <th style={{ padding: '10px 14px' }}>Timestamp</th>
-              <th style={{ padding: '10px 14px' }}>Actor</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  Loading cryptographic audit ledger events...
-                </td>
-              </tr>
-            ) : events.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: '#6B778C' }}>
-                  No audit events found in tenant ledger.
-                </td>
-              </tr>
-            ) : (
-              events.map((evt) => (
-                <tr
-                  key={evt.id}
-                  onClick={() => setSelectedEvent(evt)}
-                  style={{ borderBottom: '1px solid #EBECF0', cursor: 'pointer', height: '44px' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F4F5F7')}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#FFFFFF')}
-                >
-                  <td style={{ padding: '8px 14px', fontWeight: 700, color: '#0052CC' }}>#{evt.sequence_number}</td>
-                  <td style={{ padding: '8px 14px', fontWeight: 600 }}>{evt.entity_name}</td>
-                  <td style={{ padding: '8px 14px' }}>
-                    <StatusBadge type="status" value={evt.action} />
-                  </td>
-                  <td style={{ padding: '8px 14px', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {evt.reason_for_change}
-                  </td>
-                  <td style={{ padding: '8px 14px' }}>
-                    <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '2px 4px', borderRadius: '2px' }}>
-                      {evt.previous_event_hash?.substring(0, 12)}...
-                    </code>
-                  </td>
-                  <td style={{ padding: '8px 14px' }}>
-                    <code style={{ fontSize: '11px', backgroundColor: '#DEEBFF', color: '#0747A6', padding: '2px 4px', borderRadius: '2px' }}>
-                      {evt.event_hash?.substring(0, 12)}...
-                    </code>
-                  </td>
-                  <td style={{ padding: '8px 14px', color: '#6B778C' }}>{new Date(evt.created_at).toLocaleString()}</td>
-                  <td style={{ padding: '8px 14px' }}>{evt.actor_name || 'SYSTEM'}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loading ? (
+        <LoadingState message="Loading immutable audit ledger..." />
+      ) : (
+        <div className="at-card" style={{ overflow: 'hidden' }}>
+          <DataTable
+            keyExtractor={(row) => row.id}
+            rows={filteredEvents}
+            onRowClick={(row) => setSelectedEvent(row)}
+            emptyTitle="No audit events match filters"
+            emptyDescription="Reset active filters or adjust sequence/date range."
+            columns={[
+              {
+                key: 'sequence',
+                header: 'Sequence',
+                render: (row) => (
+                  <span className="at-mono" style={{ fontWeight: 700, color: COLORS.textMain }}>
+                    #{row.sequence_number}
+                  </span>
+                ),
+              },
+              {
+                key: 'user',
+                header: 'User',
+                render: (row) => (
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{row.actor_name || 'System'}</div>
+                    <div style={{ fontSize: '11px', color: COLORS.textSecondary }}>
+                      {new Date(row.created_at).toLocaleString()}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'action',
+                header: 'Action',
+                render: (row) => <StatusBadge status={row.action} />,
+              },
+              {
+                key: 'object',
+                header: 'Object',
+                render: (row) => (
+                  <div>
+                    <div className="at-mono" style={{ fontSize: '12px', fontWeight: 600 }}>
+                      {row.entity_name}
+                    </div>
+                    <div className="at-mono" style={{ fontSize: '11px', color: COLORS.textSecondary }}>
+                      {row.entity_id.slice(0, 12)}...
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'hash',
+                header: 'Hash',
+                render: (row) => (
+                  <span className="at-mono" style={{ fontSize: '12px', color: COLORS.success }}>
+                    {row.event_hash.slice(0, 8)}...{row.event_hash.slice(-4)}
+                  </span>
+                ),
+              },
+              {
+                key: 'inspect',
+                header: 'Details',
+                render: (row) => (
+                  <button
+                    type="button"
+                    className="at-btn at-btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '12px' }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedEvent(row);
+                    }}
+                  >
+                    Inspect
+                  </button>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
 
-      {/* Modal: Audit Event Payload Inspector */}
-      <Modal isOpen={!!selectedEvent} title={`Audit Event Block #${selectedEvent?.sequence_number}`} onClose={() => setSelectedEvent(null)} width="700px">
-        {selectedEvent && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', backgroundColor: '#FAFBFC', padding: '12px', borderRadius: '4px', border: '1px solid #EBECF0' }}>
-              <div>Entity: <strong>{selectedEvent.entity_name}</strong> ({selectedEvent.entity_id})</div>
-              <div>Action: <strong>{selectedEvent.action}</strong></div>
-              <div>Actor: <strong>{selectedEvent.actor_name || 'SYSTEM'}</strong></div>
-              <div>Timestamp: <strong>{new Date(selectedEvent.created_at).toISOString()}</strong></div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#6B778C', marginBottom: '4px' }}>PREVIOUS BLOCK HASH (SHA-256)</div>
-              <code style={{ display: 'block', padding: '8px', backgroundColor: '#F4F5F7', borderRadius: '4px', fontSize: '11px', wordBreak: 'break-all' }}>
-                {selectedEvent.previous_event_hash}
-              </code>
-            </div>
-
-            <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#6B778C', marginBottom: '4px' }}>EVENT BLOCK HASH (SHA-256)</div>
-              <code style={{ display: 'block', padding: '8px', backgroundColor: '#DEEBFF', color: '#0747A6', borderRadius: '4px', fontSize: '11px', wordBreak: 'break-all' }}>
-                {selectedEvent.event_hash}
-              </code>
-            </div>
-
-            <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#6B778C', marginBottom: '4px' }}>CANONICAL RFC 8785 (JCS) STATE PAYLOAD</div>
-              <pre style={{ margin: 0, padding: '10px', backgroundColor: '#172B4D', color: '#FAFBFC', borderRadius: '4px', fontSize: '11px', overflowX: 'auto', maxHeight: '160px' }}>
-                {JSON.stringify({ before: selectedEvent.before_state, after: selectedEvent.after_state }, null, 2)}
-              </pre>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {/* Audit Event Detail Drawer */}
+      <SlideOverDrawer
+        isOpen={Boolean(selectedEvent)}
+        title={selectedEvent ? `Audit Event #${selectedEvent.sequence_number}` : 'Audit Event'}
+        subtitle={selectedEvent ? `Tenant: ${tenantId}` : undefined}
+        onClose={() => setSelectedEvent(null)}
+        width="680px"
+      >
+        <AuditEventDetails event={selectedEvent} verificationStatus={verifyState.status} />
+      </SlideOverDrawer>
     </div>
   );
 };

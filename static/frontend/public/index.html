@@ -3,17 +3,34 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AuditTrail AI - Medical Device eQMS</title>
+    <title>AuditTrail AI — Medical Device Quality Management System (eQMS)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
     <style>
-      * {
+      *, *::before, *::after {
         box-sizing: border-box;
       }
-      body {
+      html, body, #root {
+        height: 100%;
         margin: 0;
         padding: 0;
-        background-color: #FAFBFC;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-        color: #172B4D;
+        background-color: #F5F7FA;
+        color: #172033;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      @keyframes at-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      .at-spin {
+        animation: at-spin 0.9s linear infinite;
       }
     </style>
   </head>

@@ -1,42 +1,61 @@
 /**
  * AuditTrail AI — Frontend API Client
- * Interfaces with Atlassian Forge Bridge and the Fastify Remote Backend
+ * Interfaces with Atlassian Forge Remote / Fastify Backend
  */
 
 import {
-  Incident,
-  Investigation,
+  AiSuggestion,
+  AnalyticsOverview,
+  ApprovalStep,
+  AppUser,
+  AuditEvent,
   CAPA,
   ControlledDocument,
-  ApprovalStep,
-  AuditEvent,
-  AiSuggestion,
+  Incident,
+  Investigation,
+  OrganizationProfile,
 } from '../types';
 
 const runtimeEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
 const API_BASE = runtimeEnv?.REACT_APP_API_URL || '/api/v1';
 const DEFAULT_TENANT_ID = runtimeEnv?.REACT_APP_TENANT_ID || 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
 
+let activeTenantId = DEFAULT_TENANT_ID;
+let activeUserId: string | undefined;
+let activeBearerToken: string | undefined;
+
+export function setApiTenantContext(tenantId: string, userId?: string) {
+  if (tenantId) {
+    activeTenantId = tenantId;
+  }
+  activeUserId = userId;
+}
+
+export function getApiTenantContext() {
+  return { tenantId: activeTenantId, userId: activeUserId };
+}
+
+export function setApiBearerToken(token?: string) {
+  activeBearerToken = token;
+}
+
 export class ApiClient {
   private static async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
-    const headers = {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'x-tenant-id': DEFAULT_TENANT_ID,
-      ...(options.headers || {}),
+      'x-tenant-id': activeTenantId,
+      ...(activeUserId ? { 'x-user-id': activeUserId } : {}),
+      ...(activeBearerToken ? { Authorization: `Bearer ${activeBearerToken}` } : {}),
+      ...((options.headers as Record<string, string>) || {}),
     };
 
-    try {
-      const response = await fetch(url, { ...options, headers });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || errorData.error || `HTTP ${response.status}`);
-      }
-      return await response.json();
-    } catch (err) {
-      console.warn(`API call to ${url} failed: ${(err as Error).message}`);
-      throw err;
+    const response = await fetch(url, { ...options, headers, credentials: 'include' });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.message || errorData.error || `HTTP ${response.status}`);
     }
+    return (await response.json()) as T;
   }
 
   // Health
@@ -50,6 +69,7 @@ export class ApiClient {
       database: string;
       databaseName: string;
       applicationRole: string;
+      postgresVersion?: string;
       totalTables: number;
       rlsEnforcedTables: number;
       latencyMs: number;
@@ -58,7 +78,13 @@ export class ApiClient {
 
   // Incidents
   public static async getIncidents(params?: { status?: string; severity?: string; limit?: string; offset?: string }) {
-    const query = new URLSearchParams(params as Record<string, string>).toString();
+    const cleanParams: Record<string, string> = {};
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '') cleanParams[k] = v;
+      });
+    }
+    const query = new URLSearchParams(cleanParams).toString();
     return this.request<{ items: Incident[]; total: number }>(`/incidents${query ? '?' + query : ''}`);
   }
 
@@ -66,29 +92,51 @@ export class ApiClient {
     return this.request<Incident>(`/incidents/${id}`);
   }
 
-  public static async createIncident(data: any) {
-    return this.request<{ incidentId: string; incidentNumber: string; status: string }>('/incidents', {
+  public static async createIncident(data: {
+    title: string;
+    description: string;
+    source: string;
+    severity: string;
+    occurrenceDate: string;
+    isMdrReportable?: boolean;
+    mdrRationale?: string;
+    patientImpactLevel?: string;
+    rpnScore?: number;
+    jiraIssueKey?: string;
+    devices?: Array<{ deviceId: string; lotId?: string; unitId?: string; quantityAffected?: number }>;
+  }) {
+    return this.request<{ incidentId: string; incidentNumber: string; title: string; severity: string; status: string }>('/incidents', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
+  public static async updateIncident(id: string, data: Record<string, unknown>) {
+    return this.request<Incident>(`/incidents/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
   public static async assignIncident(id: string, assignedToUserId: string, notes?: string) {
-    return this.request(`/incidents/${id}/assign`, {
+    return this.request<{ id: string; incident_number: string; assigned_to_id: string; assignee: { id: string; full_name: string; email: string } }>(`/incidents/${id}/assign`, {
       method: 'POST',
       body: JSON.stringify({ assignedToUserId, notes }),
     });
   }
 
   public static async transitionIncident(id: string, toStatus: string, reasonForChange: string) {
-    return this.request(`/incidents/${id}/transition`, {
+    return this.request<{ id: string; incident_number: string; status: string; closed_at?: string }>(`/incidents/${id}/transition`, {
       method: 'POST',
       body: JSON.stringify({ toStatus, reasonForChange }),
     });
   }
 
   // Investigations & RCA
-  public static async startInvestigation(incidentId: string, data: any) {
+  public static async startInvestigation(
+    incidentId: string,
+    data: { leadInvestigatorId?: string; methodology?: string; summary?: string; containmentActions?: string }
+  ) {
     return this.request<Investigation>(`/incidents/${incidentId}/investigations`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -99,22 +147,31 @@ export class ApiClient {
     return this.request<Investigation>(`/investigations/${id}`);
   }
 
-  public static async addRootCause(investigationId: string, data: any) {
-    return this.request(`/investigations/${investigationId}/root-causes`, {
+  public static async addRootCause(
+    investigationId: string,
+    data: { statement: string; category: string; verificationMethod: string; isVerified?: boolean }
+  ) {
+    return this.request<any>(`/investigations/${investigationId}/root-causes`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  public static async addFiveWhys(investigationId: string, data: any) {
-    return this.request(`/investigations/${investigationId}/five-whys`, {
+  public static async addFiveWhys(
+    investigationId: string,
+    data: { stepNumber: number; whyQuestion: string; answer: string; evidenceDocumentId?: string }
+  ) {
+    return this.request<any>(`/investigations/${investigationId}/five-whys`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  public static async addFishbone(investigationId: string, data: any) {
-    return this.request(`/investigations/${investigationId}/fishbone`, {
+  public static async addFishbone(
+    investigationId: string,
+    data: { category: string; factor: string; isPrimaryCause?: boolean; notes?: string }
+  ) {
+    return this.request<any>(`/investigations/${investigationId}/fishbone`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -122,7 +179,13 @@ export class ApiClient {
 
   // CAPA
   public static async getCapas(params?: { status?: string; riskLevel?: string; limit?: string; offset?: string }) {
-    const query = new URLSearchParams(params as Record<string, string>).toString();
+    const cleanParams: Record<string, string> = {};
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '') cleanParams[k] = v;
+      });
+    }
+    const query = new URLSearchParams(cleanParams).toString();
     return this.request<{ items: CAPA[]; total: number }>(`/capas${query ? '?' + query : ''}`);
   }
 
@@ -130,22 +193,67 @@ export class ApiClient {
     return this.request<CAPA>(`/capas/${id}`);
   }
 
-  public static async createCapa(data: any) {
+  public static async createCapa(data: {
+    incidentId?: string;
+    investigationId?: string;
+    capaType: string;
+    title: string;
+    problemStatement: string;
+    riskLevel: string;
+    dueDate: string;
+  }) {
     return this.request<{ id: string; capa_number: string; status: string }>('/capas', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  public static async addCapaAction(capaId: string, data: any) {
-    return this.request(`/capas/${capaId}/actions`, {
+  public static async addCapaAction(
+    capaId: string,
+    data: {
+      actionNumber: number;
+      actionType: string;
+      description: string;
+      assigneeId: string;
+      dueDate: string;
+      dependsOnActionIds?: string[];
+    }
+  ) {
+    return this.request<{ actionId: string; status: string }>(`/capas/${capaId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public static async updateCapaAction(
+    actionId: string,
+    data: { status?: string; completionNotes?: string; verifiedById?: string }
+  ) {
+    return this.request<any>(`/capas/actions/${actionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public static async submitEffectivenessReview(
+    capaId: string,
+    data: {
+      acceptanceCriteria: string;
+      reviewPeriodDays?: number;
+      scheduledDate: string;
+      isEffective?: boolean;
+      evidenceSummary?: string;
+      unsuccessfulActionPlan?: string;
+    }
+  ) {
+    return this.request<any>(`/capas/${capaId}/effectiveness-review`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
   public static async closeCapa(capaId: string) {
-    return this.request(`/capas/${capaId}/close`, {
+    return this.request<{ capaId: string; status: string; message: string }>(`/capas/${capaId}/close`, {
       method: 'POST',
     });
   }
@@ -155,8 +263,36 @@ export class ApiClient {
     return this.request<ControlledDocument>(`/documents/${id}`);
   }
 
-  public static async createDocument(data: any) {
-    return this.request<ControlledDocument>('/documents', {
+  public static async createDocument(data: {
+    documentCode?: string;
+    title: string;
+    classification: string;
+    fileName: string;
+    storageS3Uri: string;
+    sha256Checksum?: string;
+    mimeType: string;
+    fileSizeBytes?: number;
+    retentionExpirationDate?: string;
+    attachedTo?: { entityType: string; entityId: string };
+  }) {
+    return this.request<ControlledDocument & { integrityVerified?: boolean }>('/documents', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public static async addDocumentVersion(
+    documentId: string,
+    data: {
+      fileName: string;
+      storageS3Uri: string;
+      sha256Checksum?: string;
+      mimeType: string;
+      fileSizeBytes?: number;
+      reasonForChange?: string;
+    }
+  ) {
+    return this.request<any>(`/documents/${documentId}/versions`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -166,23 +302,149 @@ export class ApiClient {
     return this.request<{ items: any[] }>(`/incidents/${incidentId}/evidence`);
   }
 
-  // Approvals & Signatures
+  public static async presignEvidenceUpload(data: {
+    fileName: string;
+    mimeType: string;
+    sha256Checksum: string;
+    fileSizeBytes?: number;
+    retentionYears?: number;
+  }) {
+    return this.request<{
+      uploadUrl: string;
+      s3Uri: string;
+      s3Key: string;
+      bucket: string;
+      expiresInSeconds: number;
+      objectLockEnabled: boolean;
+      objectLockMode?: string;
+      retentionUntilDate?: string;
+      maxFileSizeBytes: number;
+      isMock: boolean;
+    }>('/documents/presign-upload', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public static async getEvidenceDownloadUrl(documentId: string) {
+    return this.request<{
+      documentId: string;
+      documentCode: string;
+      title: string;
+      fileName: string;
+      mimeType: string;
+      fileSizeBytes: number;
+      sha256Checksum: string;
+      isLocked: boolean;
+      downloadUrl: string;
+      s3Key: string;
+      expiresInSeconds: number;
+      isMock: boolean;
+    }>(`/documents/${documentId}/download-url`);
+  }
+
+  public static async verifyDocumentIntegrity(documentId: string) {
+    return this.request<{
+      verified: boolean;
+      documentId: string;
+      documentCode: string;
+      sha256Checksum: string;
+      fileSizeBytes: number;
+      verifiedAt: string;
+      isMock: boolean;
+    }>(`/documents/${documentId}/verify`);
+  }
+
+  // Approvals & Signatures (21 CFR Part 11)
   public static async getPendingApprovals() {
     return this.request<{ items: ApprovalStep[]; total: number }>('/approvals/pending');
   }
 
-  public static async approveStep(stepId: string, meaningOfSignature: string, notes?: string) {
-    return this.request(`/approvals/${stepId}/approve`, {
+  public static async getApprovalWorkflow(id: string) {
+    return this.request<any>(`/approvals/${id}`);
+  }
+
+  public static async createApprovalWorkflow(data: {
+    entityType: 'INCIDENT' | 'INVESTIGATION' | 'CAPA';
+    entityId: string;
+    workflowType: 'CAPA_CLOSURE' | 'INVESTIGATION_SIGN_OFF' | 'NC_DISPOSITION' | 'EFFECTIVENESS_APPROVAL';
+    steps: Array<{ stepOrder: number; stepName: string; requiredRoleId?: string }>;
+  }) {
+    return this.request<any>('/approvals', {
       method: 'POST',
-      body: JSON.stringify({ meaningOfSignature, notes, reauthProofToken: 'mfa-verified-token' }),
+      body: JSON.stringify(data),
+    });
+  }
+
+  public static async approveStep(
+    stepId: string,
+    payload: {
+      meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
+      reauthMechanism?: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
+      reauthProofToken?: string;
+      notes?: string;
+    }
+  ) {
+    return this.request<{
+      signatureId: string;
+      signerName: string;
+      meaning: string;
+      signedAt: string;
+      manifestHash: string;
+      stepStatus: string;
+      workflowStatus: string;
+    }>(`/approvals/${stepId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 
   public static async rejectStep(stepId: string, rejectionReason: string) {
-    return this.request(`/approvals/${stepId}/reject`, {
+    return this.request<{ stepId: string; status: string; rejectionReason: string }>(`/approvals/${stepId}/reject`, {
       method: 'POST',
       body: JSON.stringify({ rejectionReason }),
     });
+  }
+
+  public static async executeSignature(payload: {
+    approvalStepId: string;
+    meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
+    reauthMechanism: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
+    reauthProofToken: string;
+  }) {
+    return this.request<{
+      signatureId: string;
+      signerName: string;
+      meaning: string;
+      signedAt: string;
+      recordDigestSha256: string;
+      signatureManifestHash: string;
+      status: string;
+    }>('/signatures/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public static async verifyCredentialsIfEnabled(email: string, password: string): Promise<{
+    mode: 'STANDALONE_VERIFIED' | 'STANDALONE_DISABLED';
+    accessToken?: string;
+  }> {
+    const response = await fetch(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ email, password }),
+    });
+    if (response.status === 503) {
+      return { mode: 'STANDALONE_DISABLED' };
+    }
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.message || errorData.error || 'Re-authentication failed');
+    }
+    const data = await response.json();
+    return { mode: 'STANDALONE_VERIFIED', accessToken: data.accessToken };
   }
 
   // AI Decision Support
@@ -191,6 +453,7 @@ export class ApiClient {
       analysisId: string;
       suggestionId: string;
       modelName: string;
+      promptTemplateVersion?: string;
       modelConfidence: number;
       generatedAt?: string;
       analysis: any;
@@ -201,23 +464,93 @@ export class ApiClient {
     });
   }
 
+  public static async getRootCauseSuggestions(incidentId: string, investigationId?: string) {
+    return this.request<{
+      incidentId: string;
+      investigationId?: string;
+      aiGenerated: boolean;
+      modelName: string;
+      humanReviewRequired: boolean;
+      suggestions: Array<{
+        statement: string;
+        category: string;
+        confidenceScore: number;
+        verificationMethod: string;
+        rationale: string;
+      }>;
+    }>('/ai/root-cause-suggestions', {
+      method: 'POST',
+      body: JSON.stringify({ incidentId, investigationId }),
+    });
+  }
+
+  public static async getCapaRecommendations(params: {
+    incidentId?: string;
+    investigationId?: string;
+    rootCauseId?: string;
+  }) {
+    return this.request<{
+      aiGenerated: boolean;
+      modelName: string;
+      humanReviewRequired: boolean;
+      disclaimer: string;
+      recommendations: Array<{
+        actionNumber: number;
+        actionType: string;
+        title: string;
+        description: string;
+        expectedEffectivenessMetric: string;
+        suggestedDurationDays: number;
+      }>;
+    }>('/ai/capa-recommendations', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  public static async getInvestigationSummary(investigationId: string) {
+    return this.request<{
+      investigationId: string;
+      aiGenerated: boolean;
+      modelName: string;
+      summary: {
+        executiveNarrative: string;
+        keyFindings: string[];
+        regulatoryConsideration: string;
+      };
+    }>('/ai/investigation-summary', {
+      method: 'POST',
+      body: JSON.stringify({ investigationId }),
+    });
+  }
+
   public static async getHistoricalMatches(incidentId: string) {
-    return this.request<{ matches: any[] }>('/ai/historical-matching', {
+    return this.request<{ incidentId: string; totalMatchesFound: number; matches: any[] }>('/ai/historical-matching', {
       method: 'POST',
       body: JSON.stringify({ incidentId }),
     });
   }
 
-  public static async submitAiFeedback(suggestionId: string, disposition: string, feedback?: any) {
-    return this.request('/ai/feedback', {
+  public static async submitAiFeedback(
+    suggestionId: string,
+    disposition: 'ACCEPTED_AS_IS' | 'EDITED_BEFORE_ACCEPT' | 'DISMISSED',
+    feedback?: { editedContent?: string; rejectionReason?: string; usefulnessScore?: number }
+  ) {
+    return this.request<{ status: string; disposition: string }>('/ai/feedback', {
       method: 'POST',
       body: JSON.stringify({ suggestionId, disposition, ...feedback }),
     });
   }
 
   // Audit
-  public static async getAuditEvents(limit: number = 50, offset: number = 0) {
-    return this.request<{ events: AuditEvent[]; total: number }>(`/audit/events?limit=${limit}&offset=${offset}`);
+  public static async getAuditEvents(limit: number = 50, offset: number = 0, entityName?: string) {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (entityName) params.set('entityName', entityName);
+    return this.request<{ events: AuditEvent[]; total: number }>(`/audit/events?${params.toString()}`);
+  }
+
+  public static async getAuditEvent(id: string) {
+    return this.request<AuditEvent>(`/audit/events/${id}`);
   }
 
   public static async verifyAuditLedger(fromSeq: number = 1, toSeq: number = 1000) {
@@ -231,8 +564,11 @@ export class ApiClient {
 
   // Analytics & Reporting
   public static async getAnalyticsOverview(params?: { startDate?: string; endDate?: string }) {
-    const query = new URLSearchParams(params as Record<string, string>).toString();
-    return this.request<any>(`/analytics/overview${query ? '?' + query : ''}`);
+    const cleanParams: Record<string, string> = {};
+    if (params?.startDate) cleanParams.startDate = params.startDate;
+    if (params?.endDate) cleanParams.endDate = params.endDate;
+    const query = new URLSearchParams(cleanParams).toString();
+    return this.request<AnalyticsOverview>(`/analytics/overview${query ? '?' + query : ''}`);
   }
 
   public static async getAnalyticsReports() {
@@ -252,7 +588,7 @@ export class ApiClient {
 
   // Organization & Settings
   public static async getOrganization() {
-    return this.request<any>('/organization');
+    return this.request<OrganizationProfile>('/organization');
   }
 
   public static async updateOrganization(data: {
@@ -260,7 +596,7 @@ export class ApiClient {
     fdaEstablishmentId?: string;
     isoCertifications?: any[];
   }) {
-    return this.request<any>('/organization', {
+    return this.request<OrganizationProfile>('/organization', {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -272,11 +608,11 @@ export class ApiClient {
 
   // Users & Roles
   public static async getUsers() {
-    return this.request<{ items: any[]; total: number }>('/users');
+    return this.request<{ items: AppUser[]; total: number }>('/users');
   }
 
   public static async getUser(id: string) {
-    return this.request<any>(`/users/${id}`);
+    return this.request<AppUser>(`/users/${id}`);
   }
 
   public static async updateUserStatus(id: string, isActive: boolean, reasonForChange: string) {
@@ -290,38 +626,7 @@ export class ApiClient {
     return this.request<{ items: any[]; total: number }>('/users/roles');
   }
 
-  public static async getApprovalWorkflow(id: string) {
-    return this.request<any>(`/approvals/${id}`);
-  }
-
-  // AWS S3 Evidence Presigning
-  public static async presignEvidenceUpload(data: {
-    fileName: string;
-    mimeType: string;
-    sha256Checksum: string;
-    retentionYears?: number;
-  }) {
-    return this.request<{
-      uploadUrl: string;
-      s3Uri: string;
-      s3Key: string;
-      expiresInSeconds: number;
-      objectLockEnabled: boolean;
-      retentionUntilDate?: string;
-      isMock: boolean;
-    }>('/documents/presign-upload', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  public static async getEvidenceDownloadUrl(documentId: string) {
-    return this.request<{
-      downloadUrl: string;
-      fileName: string;
-      sha256Checksum: string;
-      isLocked: boolean;
-      isMock: boolean;
-    }>(`/documents/${documentId}/download-url`);
+  public static async getPermissions() {
+    return this.request<{ items: any[]; total: number }>('/users/permissions');
   }
 }

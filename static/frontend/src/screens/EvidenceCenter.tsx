@@ -1,353 +1,651 @@
-import React, { useState } from 'react';
-import { StatusBadge, Modal } from '../components/Common';
-import { ScreenId } from '../components/Layout';
-import { ApiClient } from '../services/api';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ScreenId, useAppContext } from '../context/AppContext';
+import { ApiClient, getApiTenantContext } from '../services/api';
+import { COLORS, TYPOGRAPHY } from '../styles/theme';
+import { ControlledDocument, Incident, CAPA } from '../types';
+import {
+  DataTable,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  Modal,
+  PageHeader,
+  PermissionGuard,
+  SearchFilter,
+  SlideOverDrawer,
+  StatusBadge,
+} from '../components/Common';
+import { IconCheckCircle, IconDownload, IconFolderLock, IconRefresh, IconShieldCheck, IconUpload } from '../components/Icons';
 
 interface EvidenceCenterProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
 }
 
+const ALLOWED_EXTENSIONS = ['.pdf', '.csv', '.txt', '.json', '.png', '.jpg', '.jpeg', '.xlsx', '.docx'];
+const MAX_BYTES = 50 * 1024 * 1024;
+
 export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) => {
-  const [documents, setDocuments] = useState([
-    {
-      id: 'doc-1',
-      documentCode: 'EVD-2026-0042',
-      title: 'SEM Micrograph & EDX Elemental Failure Analysis Report',
-      classification: 'EVIDENCE',
-      version: 1,
-      fileName: 'SEM_Analysis_Microfissure_WireBond.pdf',
-      s3Uri: 's3://audittrail-compliance-records-worm/evidence/2026/EVD-2026-0042-v1.pdf',
-      sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
-      fileSize: '4.8 MB',
-      virusStatus: 'CLEAN',
-      retentionDate: '2036-10-18',
-      uploadedBy: 'Dr. Eleanor Mitchell',
-      linkedEntity: 'Incident INC-2026-0042',
-    },
-    {
-      id: 'doc-2',
-      documentCode: 'DHF-2026-0012',
-      title: 'Ultrasonic Bonding Energy Interlock Engineering Change Order',
-      classification: 'DHF_RECORD',
-      version: 2,
-      fileName: 'ECO_48102_Welder_Software_Interlock.pdf',
-      s3Uri: 's3://audittrail-compliance-records-worm/dhf/2026/ECO-48102-v2.pdf',
-      sha256: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
-      fileSize: '1.2 MB',
-      virusStatus: 'CLEAN',
-      retentionDate: '2046-10-18',
-      uploadedBy: 'Marcus Vance (Design Engineer)',
-      linkedEntity: 'CAPA-2026-0012',
-    },
-  ]);
+  const { organization, pushToast } = useAppContext();
 
-  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [downloadModal, setDownloadModal] = useState<{ isOpen: boolean; url?: string; doc?: any }>({ isOpen: false });
+  const [documents, setDocuments] = useState<ControlledDocument[]>([]);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [capas, setCapas] = useState<CAPA[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const [newDoc, setNewDoc] = useState({
-    title: '',
-    classification: 'EVIDENCE',
-    fileName: '',
-    mimeType: 'application/pdf',
-    fileSizeBytes: 0,
-    sha256: '',
-    s3Uri: '',
-  });
+  const [searchTerm, setSearchTerm] = useState('');
+  const [classFilter, setClassFilter] = useState('ALL');
+
+  // Detail Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [selectedDoc, setSelectedDoc] = useState<ControlledDocument | null>(null);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [verifyInfo, setVerifyInfo] = useState<{
+    verified: boolean;
+    sha256Checksum: string;
+    verifiedAt: string;
+    isMock: boolean;
+  } | null>(null);
+  const [downloadMeta, setDownloadMeta] = useState<{
+    downloadUrl: string;
+    isMock: boolean;
+    isLocked: boolean;
+    expiresInSeconds: number;
+  } | null>(null);
+
+  // Upload Modal
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [clientSha256, setClientSha256] = useState('');
+  const [uploadStage, setUploadStage] = useState<'IDLE' | 'HASHING' | 'PRESIGNING' | 'UPLOADING' | 'VERIFYING'>('IDLE');
+  const [uploadPct, setUploadPct] = useState(0);
+  const [uploadForm, setUploadForm] = useState({
+    title: '',
+    classification: 'EVIDENCE' as ControlledDocument['classification'],
+    attachEntityType: '' as '' | 'INCIDENT' | 'CAPA',
+    attachEntityId: '',
+  });
 
-  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setSelectedFile(file);
-    const buffer = await file.arrayBuffer();
-    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
-    const hashArray = Array.from(new Uint8Array(digest));
-    const hashHex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-    setNewDoc((prev) => ({
-      ...prev,
-      fileName: file.name,
-      mimeType: file.type || 'application/pdf',
-      fileSizeBytes: file.size,
-      sha256: hashHex,
-    }));
-  }
-
-  async function handleUploadSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setUploading(true);
-    const code = `EVD-2026-${(documents.length + 1).toString().padStart(4, '0')}`;
-    const shaChecksum = newDoc.sha256 || 'a1b2c3d4e5f67a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b';
-    const fileName = newDoc.fileName || 'evidence_file.pdf';
-    const mimeType = newDoc.mimeType || 'application/pdf';
-    const fileSizeBytes = selectedFile ? selectedFile.size : (newDoc.fileSizeBytes || 2450000);
-
+  const loadEvidenceCatalog = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      // 1. Generate S3/B2 presigned URL & upload actual file bytes
-      let targetS3Uri = newDoc.s3Uri;
-      const presignRes = await ApiClient.presignEvidenceUpload({
-        fileName,
-        mimeType,
-        sha256Checksum: shaChecksum,
-        retentionYears: 10,
-      });
-      targetS3Uri = presignRes.s3Uri;
+      const [auditRes, incRes, capaRes] = await Promise.allSettled([
+        ApiClient.getAuditEvents(100, 0, 'documents'),
+        ApiClient.getIncidents({ limit: '50' }),
+        ApiClient.getCapas({ limit: '50' }),
+      ]);
 
-      if (selectedFile) {
-        const putHeaders: Record<string, string> = { 'Content-Type': mimeType };
-        if (presignRes.isMock) {
-          putHeaders['x-tenant-id'] = 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
-        }
-        const putResponse = await fetch(presignRes.uploadUrl, {
-          method: 'PUT',
-          headers: putHeaders,
-          body: selectedFile,
-        });
-        if (!putResponse.ok) {
-          throw new Error(`Object upload failed (HTTP ${putResponse.status})`);
+      if (incRes.status === 'fulfilled') setIncidents(incRes.value.items || []);
+      if (capaRes.status === 'fulfilled') setCapas(capaRes.value.items || []);
+
+      const docIds = new Set<string>();
+      if (auditRes.status === 'fulfilled') {
+        for (const ev of auditRes.value.events || []) {
+          if (ev.entity_id) docIds.add(ev.entity_id);
         }
       }
 
-      // 2. Register document in PostgreSQL (backend verifies uploaded object bytes)
-      const payload = {
-        title: newDoc.title,
-        classification: newDoc.classification as any,
-        fileName,
-        storageS3Uri: targetS3Uri,
-        sha256Checksum: shaChecksum,
-        mimeType,
-        fileSizeBytes,
-      };
+      const fetchedDocs: ControlledDocument[] = [];
+      await Promise.all(
+        Array.from(docIds)
+          .slice(0, 30)
+          .map(async (id) => {
+            try {
+              const doc = await ApiClient.getDocument(id);
+              fetchedDocs.push(doc);
+            } catch {
+              // Ignore inaccessible or deleted references
+            }
+          })
+      );
 
-      const created = await ApiClient.createDocument(payload);
-      setDocuments([
-        ...documents,
-        {
-          id: created.id,
-          documentCode: created.document_code || code,
-          title: created.title,
-          classification: created.classification as any,
-          version: created.current_version_number || 1,
-          fileName: payload.fileName,
-          s3Uri: payload.storageS3Uri,
-          sha256: payload.sha256Checksum,
-          fileSize: `${(fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`,
-          virusStatus: 'CLEAN',
-          retentionDate: '2036-11-01',
-          uploadedBy: 'Lead Quality Investigator',
-          linkedEntity: 'Evidence Repository',
-        },
-      ]);
-      alert(`Evidence ${created.document_code || code} verified and registered with SHA-256 seal.`);
+      fetchedDocs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      setDocuments(fetchedDocs);
     } catch (err) {
-      console.warn('Backend document upload fallback to client state:', err);
-      setDocuments([
-        ...documents,
-        {
-          id: `doc-${Date.now()}`,
-          documentCode: code,
-          title: newDoc.title,
-          classification: newDoc.classification as any,
-          version: 1,
-          fileName,
-          s3Uri: newDoc.s3Uri || `s3://audittrail-evidence/evidence/local/${code}-v1.pdf`,
-          sha256: shaChecksum,
-          fileSize: '2.4 MB',
-          virusStatus: 'CLEAN',
-          retentionDate: '2036-11-01',
-          uploadedBy: 'Lead Quality Investigator',
-          linkedEntity: 'Evidence Repository',
-        },
-      ]);
+      setError((err as Error).message || 'Failed to load Evidence Center.');
     } finally {
-      setUploading(false);
-      setIsUploadModalOpen(false);
-      setSelectedFile(null);
-      setNewDoc({ title: '', classification: 'EVIDENCE', fileName: '', mimeType: 'application/pdf', fileSizeBytes: 0, sha256: '', s3Uri: '' });
+      setLoading(false);
     }
-  }
+  }, []);
 
-  async function handleDownloadPresigned(doc: any) {
-    try {
-      const res = await ApiClient.getEvidenceDownloadUrl(doc.id);
-      setDownloadModal({ isOpen: true, url: res.downloadUrl, doc });
-    } catch (err) {
-      // Fallback
-      setDownloadModal({
-        isOpen: true,
-        url: `https://audittrail-compliance-records-worm.s3.amazonaws.com/${encodeURIComponent(doc.fileName)}?X-Amz-Expires=900&X-Amz-Signature=verified`,
-        doc,
+  useEffect(() => {
+    loadEvidenceCatalog();
+  }, [loadEvidenceCatalog]);
+
+  const computeClientSha256 = async (file: File): Promise<string> => {
+    const buffer = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const lower = file.name.toLowerCase();
+    const hasAllowedExt = ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    if (!hasAllowedExt) {
+      pushToast({
+        type: 'error',
+        title: 'Unsupported File Type',
+        message: `Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}`,
       });
+      return;
     }
-  }
+
+    if (file.size > MAX_BYTES || file.size === 0) {
+      pushToast({
+        type: 'error',
+        title: 'Invalid File Size',
+        message: 'File must be non-empty and under 50 MB.',
+      });
+      return;
+    }
+
+    setSelectedFile(file);
+    setUploadStage('HASHING');
+    try {
+      const hash = await computeClientSha256(file);
+      setClientSha256(hash);
+      if (!uploadForm.title) {
+        setUploadForm((prev) => ({ ...prev, title: file.name }));
+      }
+    } finally {
+      setUploadStage('IDLE');
+    }
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile) {
+      pushToast({ type: 'error', title: 'File Required', message: 'Select an evidence file to upload.' });
+      return;
+    }
+
+    try {
+      setUploadStage('PRESIGNING');
+      setUploadPct(20);
+      const hash = clientSha256 || (await computeClientSha256(selectedFile));
+
+      const presign = await ApiClient.presignEvidenceUpload({
+        fileName: selectedFile.name,
+        mimeType: selectedFile.type || 'application/octet-stream',
+        sha256Checksum: hash,
+        fileSizeBytes: selectedFile.size,
+      });
+
+      setUploadStage('UPLOADING');
+      setUploadPct(55);
+      const { tenantId, userId } = getApiTenantContext();
+      const putHeaders: Record<string, string> = {
+        'Content-Type': selectedFile.type || 'application/octet-stream',
+      };
+      if (presign.isMock) {
+        putHeaders['x-tenant-id'] = tenantId;
+        if (userId) putHeaders['x-user-id'] = userId;
+      }
+
+      const uploadResp = await fetch(presign.uploadUrl, {
+        method: 'PUT',
+        headers: putHeaders,
+        body: selectedFile,
+      });
+      if (!uploadResp.ok) {
+        throw new Error(`Object upload failed (HTTP ${uploadResp.status})`);
+      }
+
+      setUploadStage('VERIFYING');
+      setUploadPct(85);
+      const created = await ApiClient.createDocument({
+        title: uploadForm.title.trim(),
+        classification: uploadForm.classification,
+        fileName: selectedFile.name,
+        storageS3Uri: presign.s3Uri,
+        sha256Checksum: hash,
+        mimeType: selectedFile.type || 'application/octet-stream',
+        fileSizeBytes: selectedFile.size,
+        ...(uploadForm.attachEntityType && uploadForm.attachEntityId
+          ? {
+              attachedTo: {
+                entityType: uploadForm.attachEntityType,
+                entityId: uploadForm.attachEntityId,
+              },
+            }
+          : {}),
+      });
+
+      await ApiClient.verifyDocumentIntegrity(created.id).catch(() => null);
+
+      setUploadPct(100);
+      setIsUploadOpen(false);
+      setSelectedFile(null);
+      setClientSha256('');
+      setUploadForm({ title: '', classification: 'EVIDENCE', attachEntityType: '', attachEntityId: '' });
+      pushToast({
+        type: 'success',
+        title: 'Controlled Evidence Registered',
+        message: `${created.document_code} verified by server SHA-256.`,
+      });
+      await loadEvidenceCatalog();
+      await openDocumentDrawer(created.id);
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Upload Failed', message: (err as Error).message });
+    } finally {
+      setUploadStage('IDLE');
+      setUploadPct(0);
+    }
+  };
+
+  const openDocumentDrawer = async (docId: string) => {
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setVerifyInfo(null);
+    setDownloadMeta(null);
+    try {
+      const [docRes, dlRes, verRes] = await Promise.allSettled([
+        ApiClient.getDocument(docId),
+        ApiClient.getEvidenceDownloadUrl(docId),
+        ApiClient.verifyDocumentIntegrity(docId),
+      ]);
+      if (docRes.status === 'fulfilled') setSelectedDoc(docRes.value);
+      if (dlRes.status === 'fulfilled') setDownloadMeta(dlRes.value);
+      if (verRes.status === 'fulfilled') setVerifyInfo(verRes.value);
+    } finally {
+      setDrawerLoading(false);
+    }
+  };
+
+  const filteredDocs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return documents.filter((d) => {
+      if (classFilter !== 'ALL' && d.classification !== classFilter) return false;
+      if (q) {
+        const hit =
+          d.document_code.toLowerCase().includes(q) ||
+          d.title.toLowerCase().includes(q) ||
+          (d.active_file_name || '').toLowerCase().includes(q) ||
+          (d.active_sha256 || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [documents, searchTerm, classFilter]);
+
+  const retentionConfigured = Boolean(organization?.retentionPolicy?.minimumYears);
+  const wormActive = Boolean(organization?.retentionPolicy?.storageWormEnabled);
 
   return (
     <div>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <div>
-          <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#172B4D', margin: '0 0 6px 0' }}>
-            Evidence & Controlled Document Repository
-          </h1>
-          <div style={{ fontSize: '13px', color: '#6B778C' }}>
-            WORM Object Storage (AWS S3 Object Lock) with SHA-256 byte-level verification for FDA 21 CFR Part 11 & DHF records.
+      <PageHeader
+        title="Evidence Center"
+        subtitle="Documents, Records and Objective Evidence."
+        breadcrumbs={[{ label: 'Corrective Actions & Evidence' }, { label: 'Evidence Center' }]}
+        actions={
+          <>
+            <button type="button" className="at-btn at-btn-secondary" onClick={loadEvidenceCatalog}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+            <PermissionGuard>
+              <button type="button" className="at-btn at-btn-primary" onClick={() => setIsUploadOpen(true)}>
+                <IconUpload size={14} />
+                <span>+ Upload Evidence</span>
+              </button>
+            </PermissionGuard>
+          </>
+        }
+      />
+
+      {/* Honest Storage & Integrity Banner */}
+      <div
+        className="at-card"
+        style={{
+          padding: '14px 18px',
+          marginBottom: '18px',
+          backgroundColor: wormActive ? COLORS.successSoft : COLORS.primarySoft,
+          borderColor: wormActive ? '#BBF7D0' : '#BFDBFE',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '12px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <IconFolderLock size={18} color={wormActive ? COLORS.success : COLORS.primary} />
+          <div style={{ fontSize: '13px', color: COLORS.textMain }}>
+            <strong>Storage Integrity Policy:</strong>{' '}
+            {wormActive
+              ? `Immutable Object Lock enabled (${organization?.retentionPolicy?.objectLockMode || 'GOVERNANCE'} • ${organization?.retentionPolicy?.minimumYears || 10} yrs)`
+              : `S3-compatible object storage (${retentionConfigured ? `${organization?.retentionPolicy?.minimumYears}-year retention configured` : 'retention configured'}; WORM object lock not active on current environment)`}
           </div>
         </div>
-        <button
-          onClick={() => setIsUploadModalOpen(true)}
-          style={{
-            backgroundColor: '#0052CC',
-            color: '#FFFFFF',
-            border: 'none',
-            padding: '8px 16px',
-            borderRadius: '4px',
-            fontWeight: 600,
-            fontSize: '13px',
-            cursor: 'pointer',
-          }}
+        <span style={{ fontSize: '12px', fontWeight: 600, color: COLORS.textSecondary }}>
+          Server-side SHA-256 verification authoritative
+        </span>
+      </div>
+
+      {/* Filters */}
+      <div className="at-card" style={{ padding: '14px 16px', marginBottom: '18px', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <SearchFilter
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder="Search by document code, filename, or SHA-256 hash..."
+        />
+        <select
+          aria-label="Classification Filter"
+          className="at-select"
+          style={{ width: '210px' }}
+          value={classFilter}
+          onChange={(e) => setClassFilter(e.target.value)}
         >
-          + Upload Controlled Evidence
-        </button>
+          <option value="ALL">Classification: All</option>
+          <option value="EVIDENCE">EVIDENCE</option>
+          <option value="DHF_RECORD">DHF RECORD</option>
+          <option value="SOP">SOP</option>
+          <option value="AUDIT_PACKAGE">AUDIT PACKAGE</option>
+          <option value="VALIDATION_REPORT">VALIDATION REPORT</option>
+        </select>
+        <span style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>
+          <strong>{filteredDocs.length}</strong> controlled documents
+        </span>
       </div>
 
-      {/* S3 WORM Compliance Banner */}
-      <div style={{ backgroundColor: '#EAE6FF', border: '1px solid #C0B6F2', borderRadius: '6px', padding: '14px 18px', marginBottom: '24px', fontSize: '12px', color: '#403294' }}>
-        <strong>AWS S3 Object Lock WORM Protection:</strong> Documents registered in this repository are written once
-        and read many times (WORM). Retention lock policies prevent premature deletion or overwrite for a minimum of 10 years
-        in accordance with 21 CFR § 820.180 and FDA QMSR standards.
-      </div>
+      {error && (
+        <div style={{ marginBottom: '16px' }}>
+          <ErrorState message={error} onRetry={loadEvidenceCatalog} />
+        </div>
+      )}
 
-      {/* Documents Table */}
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '6px', border: '1px solid #DFE1E6', overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#F4F5F7', borderBottom: '1px solid #DFE1E6', textAlign: 'left' }}>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Doc Code</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Title</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Classification</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Version</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>SHA-256 Digest</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Integrity</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600 }}>Linked Entity</th>
-              <th style={{ padding: '10px 16px', color: '#6B778C', fontWeight: 600, textAlign: 'right' }}>Presigned Access</th>
-            </tr>
-          </thead>
-          <tbody>
-            {documents.map((doc) => (
-              <tr key={doc.id} style={{ borderBottom: '1px solid #EBECF0', height: '48px' }}>
-                <td style={{ padding: '10px 16px', fontWeight: 600, color: '#0052CC' }}>{doc.documentCode}</td>
-                <td style={{ padding: '10px 16px', fontWeight: 500, color: '#172B4D' }}>{doc.title}</td>
-                <td style={{ padding: '10px 16px' }}>
-                  <span style={{ fontSize: '11px', fontWeight: 700, backgroundColor: '#DEEBFF', color: '#0747A6', padding: '2px 6px', borderRadius: '3px' }}>
-                    {doc.classification}
+      {loading ? (
+        <LoadingState message="Discovering controlled documents & SHA-256 digests..." />
+      ) : (
+        <div className="at-card" style={{ overflow: 'hidden' }}>
+          <DataTable
+            keyExtractor={(row) => row.id}
+            rows={filteredDocs}
+            onRowClick={(row) => openDocumentDrawer(row.id)}
+            emptyTitle="No controlled documents registered yet"
+            emptyDescription="Upload objective evidence using + Upload Evidence to compute server-side SHA-256 digests."
+            columns={[
+              {
+                key: 'doc',
+                header: 'Document',
+                render: (row) => (
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{row.active_file_name || row.title}</div>
+                    <div className="at-mono" style={{ fontSize: '11.5px', color: COLORS.primary }}>
+                      {row.document_code} • {row.classification.replace(/_/g, ' ')}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'version',
+                header: 'Version',
+                render: (row) => <StatusBadge status={`v${row.current_version_number}`} />,
+              },
+              {
+                key: 'hash',
+                header: 'Hash (SHA-256)',
+                render: (row) => (
+                  <span className="at-mono" style={{ fontSize: '12px', color: COLORS.textSecondary }}>
+                    {row.active_sha256 ? `${row.active_sha256.slice(0, 14)}...` : 'Pending'}
                   </span>
-                </td>
-                <td style={{ padding: '10px 16px', fontWeight: 600 }}>v{doc.version}.0</td>
-                <td style={{ padding: '10px 16px' }}>
-                  <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '2px 6px', borderRadius: '3px' }}>
-                    {doc.sha256.substring(0, 16)}...
-                  </code>
-                </td>
-                <td style={{ padding: '10px 16px' }}>
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#006644', backgroundColor: '#E3FCEF', padding: '2px 6px', borderRadius: '3px' }}>
-                    CLEAN
-                  </span>
-                </td>
-                <td style={{ padding: '10px 16px', color: '#0052CC', fontWeight: 500 }}>{doc.linkedEntity}</td>
-                <td style={{ padding: '10px 16px', textAlign: 'right' }}>
+                ),
+              },
+              {
+                key: 'retention',
+                header: 'Retention',
+                render: (row) => {
+                  const latest = row.versions?.[0];
+                  return (
+                    <span style={{ fontSize: '12.5px', color: COLORS.textMain }}>
+                      {latest?.retention_expiration_date
+                        ? `Configured (${new Date(latest.retention_expiration_date).getFullYear()})`
+                        : retentionConfigured
+                          ? 'Configured'
+                          : 'Standard'}
+                    </span>
+                  );
+                },
+              },
+              {
+                key: 'actions',
+                header: 'Inspect',
+                render: (row) => (
                   <button
-                    onClick={() => handleDownloadPresigned(doc)}
-                    style={{
-                      background: 'none',
-                      border: '1px solid #DFE1E6',
-                      borderRadius: '3px',
-                      padding: '4px 8px',
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      color: '#0052CC',
-                      cursor: 'pointer',
+                    type="button"
+                    className="at-btn at-btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '12px' }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openDocumentDrawer(row.id);
                     }}
                   >
-                    Presigned URL
+                    Details
                   </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
 
-      {/* Modal: Register Document */}
-      <Modal isOpen={isUploadModalOpen} title="Register Controlled Evidence Document (AWS S3 WORM)" onClose={() => setIsUploadModalOpen(false)}>
+      {/* Evidence Detail Drawer */}
+      <SlideOverDrawer
+        isOpen={drawerOpen}
+        title={selectedDoc ? `${selectedDoc.document_code} — ${selectedDoc.title}` : 'Document Details'}
+        subtitle={selectedDoc ? `Current Version: v${selectedDoc.current_version_number}` : undefined}
+        onClose={() => setDrawerOpen(false)}
+        width="640px"
+      >
+        {drawerLoading || !selectedDoc ? (
+          <LoadingState message="Verifying document metadata and integrity..." />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px', padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
+              <div>
+                <div style={TYPOGRAPHY.metadata}>Document Name</div>
+                <div style={{ fontWeight: 600 }}>{selectedDoc.active_file_name || selectedDoc.title}</div>
+              </div>
+              <div>
+                <div style={TYPOGRAPHY.metadata}>Version</div>
+                <div style={{ fontWeight: 600 }}>v{selectedDoc.current_version_number}</div>
+              </div>
+              <div>
+                <div style={TYPOGRAPHY.metadata}>Uploaded By</div>
+                <div>{selectedDoc.versions?.[0]?.uploaded_by_name || 'Authorized User'}</div>
+              </div>
+              <div>
+                <div style={TYPOGRAPHY.metadata}>Upload Timestamp</div>
+                <div>{new Date(selectedDoc.versions?.[0]?.created_at || selectedDoc.created_at).toLocaleString()}</div>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={TYPOGRAPHY.metadata}>Authoritative Server SHA-256 Digest</div>
+                <div className="at-mono" style={{ fontSize: '11.5px', wordBreak: 'break-all', color: COLORS.success, marginTop: '2px' }}>
+                  {selectedDoc.active_sha256 || 'Not computed'}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Verification Result */}
+            {verifyInfo && (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  backgroundColor: verifyInfo.verified ? COLORS.successSoft : COLORS.criticalSoft,
+                  border: `1px solid ${verifyInfo.verified ? '#BBF7D0' : '#FECACA'}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                }}
+              >
+                <IconShieldCheck size={18} color={verifyInfo.verified ? COLORS.success : COLORS.critical} />
+                <div style={{ fontSize: '12.5px' }}>
+                  <strong>{verifyInfo.verified ? 'Server Integrity Verified' : 'Verification Failed'}</strong>
+                  <div style={{ color: COLORS.textSecondary }}>
+                    Checked {new Date(verifyInfo.verifiedAt).toLocaleString()} •{' '}
+                    {verifyInfo.isMock ? 'Dev Local Object Store' : 'Remote S3-Compatible Store'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Related Incident / CAPA */}
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '6px' }}>Linked Quality Records</div>
+              {(selectedDoc.attachments || []).length === 0 ? (
+                <div style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>Standalone controlled document (not attached to a specific record).</div>
+              ) : (
+                selectedDoc.attachments!.map((att) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    className="at-btn at-btn-secondary"
+                    style={{ marginRight: '8px', marginBottom: '6px', padding: '5px 10px', fontSize: '12px' }}
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      if (att.entity_type === 'INCIDENT') onNavigate('incident-details', att.entity_id);
+                      else if (att.entity_type === 'CAPA') onNavigate('capa-actions', att.entity_id);
+                    }}
+                  >
+                    {att.entity_type} #{att.entity_id.slice(0, 8)}
+                  </button>
+                ))
+              )}
+            </div>
+
+            {/* Version History */}
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>Version History</div>
+              {(selectedDoc.versions || []).map((v) => (
+                <div key={v.id} style={{ padding: '10px 12px', borderRadius: '8px', border: `1px solid ${COLORS.border}`, marginBottom: '8px', fontSize: '12.5px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <strong>v{v.version_number} — {v.file_name}</strong>
+                    <StatusBadge status={v.virus_scan_status} />
+                  </div>
+                  <div className="at-mono" style={{ fontSize: '11px', color: COLORS.textSecondary, marginTop: '3px' }}>
+                    SHA-256: {v.sha256_checksum.slice(0, 24)}... • {Math.round(v.file_size_bytes / 1024)} KB
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Download Action */}
+            {downloadMeta && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: `1px solid ${COLORS.border}` }}>
+                <span style={{ fontSize: '12px', color: COLORS.textSecondary }}>
+                  Presigned URL expires in {downloadMeta.expiresInSeconds}s
+                </span>
+                <a
+                  href={downloadMeta.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="at-btn at-btn-primary"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <IconDownload size={14} />
+                  <span>Download Verified File</span>
+                </a>
+              </div>
+            )}
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      {/* Upload Modal */}
+      <Modal isOpen={isUploadOpen} title="Upload Controlled Evidence" onClose={() => setIsUploadOpen(false)} width="560px">
         <form onSubmit={handleUploadSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>Document Title *</label>
-            <input required type="text" value={newDoc.title} onChange={(e) => setNewDoc({ ...newDoc, title: e.target.value })} style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px' }} />
+            <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Select File (Max 50 MB) *</label>
+            <input type="file" className="at-input" onChange={handleFileChange} required />
+            {clientSha256 && (
+              <div className="at-mono" style={{ fontSize: '11px', color: COLORS.success, marginTop: '5px', wordBreak: 'break-all' }}>
+                <IconCheckCircle size={12} /> Preliminary Client SHA-256: {clientSha256}
+              </div>
+            )}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>Classification *</label>
-              <select value={newDoc.classification} onChange={(e) => setNewDoc({ ...newDoc, classification: e.target.value })} style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px' }}>
-                <option value="EVIDENCE">Clinical / Physical Evidence</option>
-                <option value="DHF_RECORD">Design History File (DHF)</option>
-                <option value="SOP">Standard Operating Procedure</option>
-                <option value="VALIDATION_REPORT">Validation Protocol & Report</option>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Document Title *</label>
+              <input
+                type="text"
+                className="at-input"
+                required
+                value={uploadForm.title}
+                onChange={(e) => setUploadForm({ ...uploadForm, title: e.target.value })}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Classification *</label>
+              <select
+                className="at-select"
+                value={uploadForm.classification}
+                onChange={(e) => setUploadForm({ ...uploadForm, classification: e.target.value as any })}
+              >
+                <option value="EVIDENCE">EVIDENCE</option>
+                <option value="DHF_RECORD">DHF RECORD</option>
+                <option value="SOP">SOP</option>
+                <option value="AUDIT_PACKAGE">AUDIT PACKAGE</option>
+                <option value="VALIDATION_REPORT">VALIDATION REPORT</option>
               </select>
             </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>File Name *</label>
-              <input required type="text" value={newDoc.fileName} onChange={(e) => setNewDoc({ ...newDoc, fileName: e.target.value })} placeholder="report_scan.pdf" style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px' }} />
+              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Attach to Entity (Optional)</label>
+              <select
+                className="at-select"
+                value={uploadForm.attachEntityType}
+                onChange={(e) => setUploadForm({ ...uploadForm, attachEntityType: e.target.value as any, attachEntityId: '' })}
+              >
+                <option value="">Standalone Document</option>
+                <option value="INCIDENT">Incident</option>
+                <option value="CAPA">CAPA</option>
+              </select>
             </div>
+            {uploadForm.attachEntityType && (
+              <div>
+                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Select Record</label>
+                <select
+                  className="at-select"
+                  value={uploadForm.attachEntityId}
+                  onChange={(e) => setUploadForm({ ...uploadForm, attachEntityId: e.target.value })}
+                >
+                  <option value="">Choose record...</option>
+                  {uploadForm.attachEntityType === 'INCIDENT'
+                    ? incidents.map((i) => <option key={i.id} value={i.id}>{i.incident_number} — {i.title}</option>)
+                    : capas.map((c) => <option key={c.id} value={c.id}>{c.capa_number} — {c.title}</option>)}
+                </select>
+              </div>
+            )}
           </div>
-          <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>Select Evidence File (Computes SHA-256 Automatically)</label>
-            <input type="file" onChange={handleFileSelect} accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.csv,.json,.txt,.docx,.zip" style={{ width: '100%', padding: '6px', border: '1px solid #DFE1E6', borderRadius: '4px' }} />
-          </div>
-          <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#172B4D', marginBottom: '4px' }}>SHA-256 Digest Checksum *</label>
-            <input required type="text" value={newDoc.sha256} onChange={(e) => setNewDoc({ ...newDoc, sha256: e.target.value })} placeholder="64-character hexadecimal SHA-256 hash" style={{ width: '100%', padding: '8px', border: '1px solid #DFE1E6', borderRadius: '4px', fontFamily: 'monospace' }} />
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
-            <button type="submit" disabled={uploading} style={{ backgroundColor: '#0052CC', color: '#FFF', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}>
-              {uploading ? 'Presigning & Registering...' : 'Register with AWS S3 Presign'}
+
+          {uploadStage !== 'IDLE' && (
+            <div>
+              <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                Stage: {uploadStage} ({uploadPct}%)
+              </div>
+              <div style={{ height: '7px', borderRadius: '999px', backgroundColor: COLORS.border, overflow: 'hidden' }}>
+                <div style={{ width: `${uploadPct}%`, height: '100%', backgroundColor: COLORS.primary, transition: 'width 0.2s ease' }} />
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setIsUploadOpen(false)}>Cancel</button>
+            <button type="submit" className="at-btn at-btn-primary" disabled={uploadStage !== 'IDLE' || !selectedFile}>
+              {uploadStage !== 'IDLE' ? 'Uploading & Verifying...' : 'Upload & Register'}
             </button>
           </div>
         </form>
-      </Modal>
-
-      {/* Modal: Download Presigned URL */}
-      <Modal isOpen={downloadModal.isOpen} title="AWS S3 Presigned Evidence Download Link" onClose={() => setDownloadModal({ isOpen: false })}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
-          <div>
-            <span style={{ color: '#6B778C', display: 'block', fontSize: '11px' }}>DOCUMENT TITLE</span>
-            <strong>{downloadModal.doc?.title}</strong>
-          </div>
-          <div>
-            <span style={{ color: '#6B778C', display: 'block', fontSize: '11px' }}>BYTE-LEVEL SHA-256 CHECKSUM</span>
-            <code style={{ fontSize: '11px', backgroundColor: '#F4F5F7', padding: '4px', borderRadius: '3px', display: 'block', wordBreak: 'break-all' }}>
-              {downloadModal.doc?.sha256}
-            </code>
-          </div>
-          <div>
-            <span style={{ color: '#6B778C', display: 'block', fontSize: '11px' }}>TIME-LIMITED SECURE S3 PRESIGNED URL (EXPIRES IN 15 MINUTES)</span>
-            <input
-              type="text"
-              readOnly
-              value={downloadModal.url || ''}
-              style={{ width: '100%', padding: '6px', fontSize: '11px', border: '1px solid #DFE1E6', borderRadius: '4px', backgroundColor: '#F4F5F7' }}
-            />
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-            <button
-              onClick={() => {
-                if (downloadModal.url) window.open(downloadModal.url, '_blank');
-              }}
-              style={{ backgroundColor: '#0052CC', color: '#FFFFFF', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 600, cursor: 'pointer' }}
-            >
-              Open Secure S3 Link
-            </button>
-          </div>
-        </div>
       </Modal>
     </div>
   );
