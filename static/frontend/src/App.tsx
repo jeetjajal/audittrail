@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppProvider, ScreenId } from './context/AppContext';
+import { AppProvider, ScreenId, useAppContext } from './context/AppContext';
 import { Layout } from './components/Layout';
 import { ApiClient } from './services/api';
 import { ExecutiveDashboard } from './screens/ExecutiveDashboard';
@@ -89,6 +89,7 @@ function buildHashForScreen(screen: ScreenId, incidentId?: string, capaId?: stri
 }
 
 const AppShell: React.FC = () => {
+  const { isDemoMode } = useAppContext();
   const initialRoute = parseRouteFromHash();
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(initialRoute.screen);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>(
@@ -119,7 +120,7 @@ const AppShell: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
     const onHashChange = () => {

@@ -16,6 +16,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     currentPermissions,
     pendingApprovals,
     isAuthenticated,
+    isDemoMode,
+    toggleDemoMode,
     logout,
   } = useAppContext();
 
@@ -335,7 +337,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
           <div className="at-desktop-only" style={{ fontSize: '12.5px', fontWeight: 600, color: COLORS.textMain }}>
             {currentUser?.full_name || 'Guest'}
           </div>
-          {isAuthenticated && (
+          {isAuthenticated && !isDemoMode && (
             <button
               type="button"
               className="at-btn at-btn-secondary"
@@ -343,6 +345,16 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
               onClick={() => void logout()}
             >
               Sign Out
+            </button>
+          )}
+          {!isAuthenticated && (
+            <button
+              type="button"
+              className={`at-btn ${isDemoMode ? 'at-btn-ai' : 'at-btn-primary'}`}
+              style={{ padding: '5px 10px', fontSize: '11.5px', minHeight: '32px' }}
+              onClick={() => toggleDemoMode()}
+            >
+              {isDemoMode ? 'Exit Demo' : 'Demo Data'}
             </button>
           )}
         </div>

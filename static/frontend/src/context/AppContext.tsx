@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { ApiClient, getApiTenantContext, setApiTenantContext } from '../services/api';
+import { ApiClient, getApiBearerToken, isApiDemoMode, setApiBearerToken, setApiDemoMode } from '../services/api';
+import { AuthMode, ForgeBridgeClient } from '../services/forge-bridge';
 import { AppUser, ApprovalStep, OrganizationProfile } from '../types';
 
 export type ScreenId =
@@ -31,10 +32,13 @@ interface AppContextValue {
   currentUser: AppUser | null;
   currentPermissions: string[];
   pendingApprovals: ApprovalStep[];
-  tenantId: string;
+  isAuthenticated: boolean;
+  isDemoMode: boolean;
+  toggleDemoMode: (enabled?: boolean) => void;
   toasts: ToastMessage[];
-  setTenantId: (tenantId: string) => void;
-  selectCurrentUser: (userId: string) => Promise<void>;
+  setAuthToken: (token?: string) => void;
+  loginWithEmailPassword: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
   refreshShellData: () => Promise<void>;
   hasPermission: (permissionCode?: string) => boolean;
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
@@ -49,7 +53,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [currentPermissions, setCurrentPermissions] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalStep[]>([]);
-  const [tenantId, setTenantState] = useState<string>(getApiTenantContext().tenantId);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(Boolean(getApiBearerToken()));
+  const [isDemoMode, setIsDemoModeState] = useState<boolean>(() => {
+    const enabled = typeof window !== 'undefined' && window.location.search.includes('demo=1');
+    setApiDemoMode(enabled);
+    return enabled;
+  });
+  const [authMode, setAuthMode] = useState<AuthMode>(
+    getApiBearerToken() ? 'STANDALONE' : 'UNAUTHENTICATED'
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -67,18 +79,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const loadUserDetails = useCallback(async (user: AppUser) => {
-    setCurrentUser(user);
-    setApiTenantContext(getApiTenantContext().tenantId, user.id);
+  const loadAuthenticatedUser = useCallback(async (userId: string, fallbackUser?: AppUser) => {
     try {
-      const detail = await ApiClient.getUser(user.id);
+      const detail = await ApiClient.getUser(userId);
+      setCurrentUser(detail);
       setCurrentPermissions(detail.permissions || []);
     } catch {
+      if (fallbackUser) {
+        setCurrentUser(fallbackUser);
+      }
       setCurrentPermissions([]);
     }
   }, []);
 
   const refreshShellData = useCallback(async () => {
+    if (!getApiBearerToken() && !isApiDemoMode()) {
+      setOrganization(null);
+      setUsers([]);
+      setCurrentUser(null);
+      setCurrentPermissions([]);
+      setPendingApprovals([]);
+      setIsAuthenticated(false);
+      return;
+    }
+
     const [orgRes, usersRes, approvalsRes] = await Promise.allSettled([
       ApiClient.getOrganization(),
       ApiClient.getUsers(),
@@ -87,6 +111,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (orgRes.status === 'fulfilled') {
       setOrganization(orgRes.value);
+      setIsAuthenticated(true);
     }
     if (approvalsRes.status === 'fulfilled') {
       setPendingApprovals(approvalsRes.value.items || []);
@@ -94,54 +119,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (usersRes.status === 'fulfilled') {
       const list = usersRes.value.items || [];
       setUsers(list);
-      const preferred =
-        list.find((u) => u.id === getApiTenantContext().userId) ||
-        list.find((u) => u.is_active) ||
-        list[0];
-      if (preferred) {
-        await loadUserDetails(preferred);
+      if (currentUser?.id) {
+        const matched = list.find((u) => u.id === currentUser.id);
+        if (matched) {
+          await loadAuthenticatedUser(matched.id, matched);
+        }
       }
     }
-  }, [loadUserDetails]);
+  }, [currentUser?.id, loadAuthenticatedUser]);
 
   useEffect(() => {
-    refreshShellData();
-  }, [refreshShellData, tenantId]);
+    let cancelled = false;
+    async function bootstrapSession() {
+      if (!getApiBearerToken() && ForgeBridgeClient.isForgeRuntime()) {
+        try {
+          const forgeSession = await ForgeBridgeClient.resolveForgeSession();
+          if (!cancelled && forgeSession.mode === 'FORGE' && forgeSession.token) {
+            setApiBearerToken(forgeSession.token);
+            setAuthMode('FORGE');
+            setIsAuthenticated(true);
+          }
+        } catch {
+          if (!cancelled) {
+            setApiBearerToken(undefined);
+            setAuthMode('UNAUTHENTICATED');
+            setIsAuthenticated(false);
+          }
+        }
+      }
+      if (!cancelled) {
+        await refreshShellData();
+      }
+    }
+    void bootstrapSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshShellData]);
 
-  const setTenantId = useCallback(
-    (nextTenantId: string) => {
-      setApiTenantContext(nextTenantId, undefined);
-      setTenantState(nextTenantId);
-      pushToast({ type: 'info', title: 'Tenant Context Switched', message: `Active organization updated.` });
+  const setAuthToken = useCallback(
+    (token?: string) => {
+      setApiBearerToken(token);
+      setAuthMode(token ? 'STANDALONE' : 'UNAUTHENTICATED');
+      setIsAuthenticated(Boolean(token));
+      void refreshShellData();
     },
-    [pushToast]
+    [refreshShellData]
   );
 
-  const selectCurrentUser = useCallback(
-    async (userId: string) => {
-      const found = users.find((u) => u.id === userId);
-      if (found) {
-        await loadUserDetails(found);
-        pushToast({ type: 'info', title: 'Active Identity Updated', message: found.full_name });
-      }
+  const loginWithEmailPassword = useCallback(
+    async (email: string, password: string) => {
+      const session = await ApiClient.loginStandalone(email, password);
+      setAuthMode('STANDALONE');
+      setOrganization(session.organization);
+      setCurrentUser(session.user);
+      setCurrentPermissions((session.user as AppUser & { permissions?: string[] }).permissions || []);
+      setIsAuthenticated(true);
+      await refreshShellData();
     },
-    [users, loadUserDetails, pushToast]
+    [refreshShellData]
+  );
+
+  const logout = useCallback(async () => {
+    if (authMode === 'STANDALONE') {
+      await ApiClient.logoutStandalone();
+    } else {
+      setApiBearerToken(undefined);
+    }
+    setAuthMode('UNAUTHENTICATED');
+    setOrganization(null);
+    setUsers([]);
+    setCurrentUser(null);
+    setCurrentPermissions([]);
+    setPendingApprovals([]);
+    setIsAuthenticated(false);
+  }, []);
+
+  const toggleDemoMode = useCallback(
+    (enabled?: boolean) => {
+      const next = enabled !== undefined ? enabled : !isDemoMode;
+      setApiDemoMode(next);
+      setIsDemoModeState(next);
+      if (next) {
+        pushToast({
+          type: 'info',
+          title: 'Demo Mode Enabled',
+          message: 'Showing temporary sample eQMS data across all modules.',
+        });
+      } else {
+        setOrganization(null);
+        setUsers([]);
+        setCurrentUser(null);
+        setCurrentPermissions([]);
+        setPendingApprovals([]);
+        setIsAuthenticated(false);
+      }
+      void refreshShellData();
+    },
+    [isDemoMode, pushToast, refreshShellData]
   );
 
   const hasPermission = useCallback(
     (permissionCode?: string) => {
-      if (!permissionCode) return true;
-      if (!currentUser) return false;
-      if (!currentUser.is_active) return false;
-      if (currentPermissions.length === 0) {
-        // Fallback: if roles loaded and user is active, check role codes for QA_LEAD / ADMIN
-        const roleCodes = (currentUser.roles || []).map((r) => r.code);
-        if (roleCodes.includes('ADMIN') || roleCodes.includes('QA_LEAD')) return true;
-        return true;
-      }
-      return currentPermissions.includes(permissionCode) || currentPermissions.includes('*');
+      if (!permissionCode) return false;
+      if (isDemoMode) return true;
+      if (!currentUser || !currentUser.is_active) return false;
+      return currentPermissions.includes(permissionCode);
     },
-    [currentUser, currentPermissions]
+    [currentUser, currentPermissions, isDemoMode]
   );
 
   return (
@@ -152,10 +237,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentUser,
         currentPermissions,
         pendingApprovals,
-        tenantId,
+        isAuthenticated,
+        isDemoMode,
+        toggleDemoMode,
         toasts,
-        setTenantId,
-        selectCurrentUser,
+        setAuthToken,
+        loginWithEmailPassword,
+        logout,
         refreshShellData,
         hasPermission,
         pushToast,

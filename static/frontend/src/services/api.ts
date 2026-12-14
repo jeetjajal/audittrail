@@ -16,36 +16,43 @@ import {
   OrganizationProfile,
 } from '../types';
 
+import { handleDemoApiRequest } from './demo-data';
+
 const runtimeEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
 const API_BASE = runtimeEnv?.REACT_APP_API_URL || '/api/v1';
-const DEFAULT_TENANT_ID = runtimeEnv?.REACT_APP_TENANT_ID || 'a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d';
 
-let activeTenantId = DEFAULT_TENANT_ID;
-let activeUserId: string | undefined;
 let activeBearerToken: string | undefined;
+let activeCsrfToken: string | undefined;
+let demoModeEnabled = false;
 
-export function setApiTenantContext(tenantId: string, userId?: string) {
-  if (tenantId) {
-    activeTenantId = tenantId;
-  }
-  activeUserId = userId;
+export function setApiDemoMode(enabled: boolean) {
+  demoModeEnabled = enabled;
 }
 
-export function getApiTenantContext() {
-  return { tenantId: activeTenantId, userId: activeUserId };
+export function isApiDemoMode(): boolean {
+  return demoModeEnabled;
 }
 
 export function setApiBearerToken(token?: string) {
   activeBearerToken = token;
 }
 
+export function getApiBearerToken(): string | undefined {
+  return activeBearerToken;
+}
+
+export function setApiCsrfToken(token?: string) {
+  activeCsrfToken = token;
+}
+
 export class ApiClient {
   private static async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    if (demoModeEnabled) {
+      return handleDemoApiRequest<T>(endpoint, options);
+    }
     const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'x-tenant-id': activeTenantId,
-      ...(activeUserId ? { 'x-user-id': activeUserId } : {}),
       ...(activeBearerToken ? { Authorization: `Bearer ${activeBearerToken}` } : {}),
       ...((options.headers as Record<string, string>) || {}),
     };
@@ -380,7 +387,10 @@ export class ApiClient {
     stepId: string,
     payload: {
       meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
-      reauthMechanism?: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
+      reauthMechanism: 'PASSWORD_STEP_UP' | 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
+      challengeId: string;
+      challengeToken: string;
+      password?: string;
       reauthProofToken?: string;
       notes?: string;
     }
@@ -391,26 +401,56 @@ export class ApiClient {
       meaning: string;
       signedAt: string;
       manifestHash: string;
+      recordDigestSha256: string;
+      reauthChallengeId: string;
       stepStatus: string;
       workflowStatus: string;
-    }>(`/approvals/${stepId}/approve`, {
+    }>(`/approvals/${encodeURIComponent(stepId)}/approve`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   }
 
   public static async rejectStep(stepId: string, rejectionReason: string) {
-    return this.request<{ stepId: string; status: string; rejectionReason: string }>(`/approvals/${stepId}/reject`, {
+    return this.request<{ stepId: string; status: string; rejectionReason: string }>(
+      `/approvals/${encodeURIComponent(stepId)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rejectionReason }),
+      }
+    );
+  }
+
+  public static async createSignatureChallenge(payload: {
+    approvalStepId: string;
+    meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
+    reauthMechanism?: 'PASSWORD_STEP_UP' | 'ATLASSIAN_REAUTH_JWT';
+  }) {
+    return this.request<{
+      challengeId: string;
+      challengeToken: string;
+      approvalStepId: string;
+      targetEntityType: string;
+      targetEntityId: string;
+      meaningOfSignature: string;
+      reauthMechanism: string;
+      recordDigestSha256: string;
+      expiresAt: string;
+      maxAttempts: number;
+    }>('/signatures/challenges', {
       method: 'POST',
-      body: JSON.stringify({ rejectionReason }),
+      body: JSON.stringify(payload),
     });
   }
 
   public static async executeSignature(payload: {
     approvalStepId: string;
     meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
-    reauthMechanism: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
-    reauthProofToken: string;
+    reauthMechanism: 'PASSWORD_STEP_UP' | 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
+    challengeId: string;
+    challengeToken: string;
+    password?: string;
+    reauthProofToken?: string;
   }) {
     return this.request<{
       signatureId: string;
@@ -426,25 +466,32 @@ export class ApiClient {
     });
   }
 
-  public static async verifyCredentialsIfEnabled(email: string, password: string): Promise<{
-    mode: 'STANDALONE_VERIFIED' | 'STANDALONE_DISABLED';
-    accessToken?: string;
-  }> {
-    const response = await fetch(`${API_BASE}/auth/login`, {
+  public static async loginStandalone(email: string, password: string) {
+    const data = await this.request<{
+      accessToken: string;
+      csrfToken: string;
+      expiresIn: number;
+      user: AppUser;
+      organization: OrganizationProfile;
+    }>('/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({ email, password }),
     });
-    if (response.status === 503) {
-      return { mode: 'STANDALONE_DISABLED' };
+    setApiBearerToken(data.accessToken);
+    setApiCsrfToken(data.csrfToken);
+    return data;
+  }
+
+  public static async logoutStandalone() {
+    try {
+      await this.request('/auth/logout', {
+        method: 'POST',
+        headers: activeCsrfToken ? { 'X-CSRF-Token': activeCsrfToken } : {},
+      });
+    } finally {
+      setApiBearerToken(undefined);
+      setApiCsrfToken(undefined);
     }
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.message || errorData.error || 'Re-authentication failed');
-    }
-    const data = await response.json();
-    return { mode: 'STANDALONE_VERIFIED', accessToken: data.accessToken };
   }
 
   // AI Decision Support
