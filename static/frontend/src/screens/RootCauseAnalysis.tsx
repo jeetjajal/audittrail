@@ -33,6 +33,7 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
   const { currentUser, pushToast } = useAppContext();
 
   const [incident, setIncident] = useState<Incident | null>(null);
+  const [availableIncidents, setAvailableIncidents] = useState<Incident[]>([]);
   const [investigation, setInvestigation] = useState<Investigation | null>(null);
   const [evidenceDocs, setEvidenceDocs] = useState<any[]>([]);
   const [historicalMatches, setHistoricalMatches] = useState<any[]>([]);
@@ -98,6 +99,15 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
     setLoading(true);
     setError(null);
     try {
+      if (!investigationId) {
+        const listRes = await ApiClient.getIncidents({ limit: '25' });
+        const list = listRes.items || [];
+        setAvailableIncidents(list);
+        setIncident(null);
+        setInvestigation(null);
+        return;
+      }
+
       // investigationId prop is the active incidentId from /incidents/:incidentId/rca
       let inc: Incident | null = null;
       let inv: Investigation | null = null;
@@ -335,6 +345,68 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
 
   if (loading) return <LoadingState message="Loading RCA Workspace & Investigation Telemetry..." />;
   if (error) return <ErrorState message={error} onRetry={loadWorkspace} />;
+
+  if (!investigationId || !incident) {
+    return (
+      <div>
+        <PageHeader
+          title="RCA Workspace"
+          subtitle="Select an incident to conduct 5 Whys, Ishikawa 6M Fishbone, and AI-assisted Root Cause Analysis."
+          breadcrumbs={[{ label: 'Quality Operations' }, { label: 'RCA Workspace' }]}
+          actions={
+            <button type="button" className="at-btn at-btn-secondary" onClick={loadWorkspace}>
+              <IconRefresh size={14} />
+              <span>Refresh</span>
+            </button>
+          }
+        />
+        <div className="at-card" style={{ padding: '24px', maxWidth: '720px' }}>
+          <h2 style={{ ...TYPOGRAPHY.sectionTitle, margin: '0 0 8px 0' }}>Select Quality Incident</h2>
+          {availableIncidents.length === 0 ? (
+            <EmptyState
+              title="No incident selected"
+              description="Open Incident Management to log or choose an incident for Root Cause Analysis."
+              action={
+                <button type="button" className="at-btn at-btn-primary" onClick={() => onNavigate('incidents')}>
+                  Go to Incidents
+                </button>
+              }
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+              {availableIncidents.map((inc) => (
+                <button
+                  key={inc.id}
+                  type="button"
+                  onClick={() => onNavigate('root-cause', inc.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    border: `1px solid ${COLORS.border}`,
+                    backgroundColor: '#FFFFFF',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                  }}
+                >
+                  <div>
+                    <div className="at-mono" style={{ fontWeight: 700, color: COLORS.primary }}>
+                      {inc.incident_number}
+                    </div>
+                    <div style={{ fontSize: '13.5px', fontWeight: 600, color: COLORS.textMain }}>{inc.title}</div>
+                  </div>
+                  <StatusBadge status={inc.status} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const fiveWhys: FiveWhysStep[] = investigation?.fiveWhys || [];
   const fishboneNodes: FishboneNode[] = investigation?.fishboneNodes || [];

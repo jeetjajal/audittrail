@@ -56,7 +56,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           id: 'root-cause',
           label: 'RCA Workspace',
           icon: <IconGitBranch size={17} />,
-          disabled: !selectedIncidentId,
         },
         { id: 'capas', label: 'CAPA Management', icon: <IconClipboardCheck size={17} /> },
         { id: 'evidence', label: 'Evidence Center', icon: <IconFolderLock size={17} /> },

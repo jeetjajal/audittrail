@@ -17,16 +17,34 @@ import { ReportsAnalytics } from './screens/ReportsAnalytics';
 import { OrganizationSettings } from './screens/OrganizationSettings';
 import { UserManagement } from './screens/UserManagement';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function safeUuidSegment(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = decodeURIComponent(value).trim();
+  return UUID_REGEX.test(trimmed) ? trimmed : undefined;
+}
+
 function parseRouteFromHash(): { screen: ScreenId; entityId?: string } {
   const raw = window.location.hash.replace(/^#/, '') || window.location.pathname;
   const cleaned = raw.replace(/^\/+/, '');
   const parts = cleaned.split('/').filter(Boolean);
 
   if (parts.length === 0 || parts[0] === 'dashboard') return { screen: 'dashboard' };
-  if (parts[0] === 'incidents' && parts[2] === 'rca' && parts[1]) return { screen: 'root-cause', entityId: parts[1] };
-  if (parts[0] === 'incidents' && parts[1]) return { screen: 'incident-details', entityId: parts[1] };
+  if (parts[0] === 'incidents' && parts[2] === 'rca') {
+    const id = safeUuidSegment(parts[1]);
+    return id ? { screen: 'root-cause', entityId: id } : { screen: 'incidents' };
+  }
+  if (parts[0] === 'incidents' && parts[1]) {
+    const id = safeUuidSegment(parts[1]);
+    return id ? { screen: 'incident-details', entityId: id } : { screen: 'incidents' };
+  }
   if (parts[0] === 'incidents') return { screen: 'incidents' };
-  if (parts[0] === 'capa' && parts[1]) return { screen: 'capa-actions', entityId: parts[1] };
+  if (parts[0] === 'rca') return { screen: 'root-cause' };
+  if (parts[0] === 'capa' && parts[1]) {
+    const id = safeUuidSegment(parts[1]);
+    return id ? { screen: 'capa-actions', entityId: id } : { screen: 'capas' };
+  }
   if (parts[0] === 'capa') return { screen: 'capas' };
   if (parts[0] === 'evidence') return { screen: 'evidence' };
   if (parts[0] === 'approvals') return { screen: 'approvals' };
@@ -48,7 +66,7 @@ function buildHashForScreen(screen: ScreenId, incidentId?: string, capaId?: stri
     case 'root-cause':
     case 'investigation':
     case 'ai-assistant':
-      return incidentId ? `#/incidents/${incidentId}/rca` : '#/incidents';
+      return incidentId ? `#/incidents/${incidentId}/rca` : '#/rca';
     case 'capas':
       return '#/capa';
     case 'capa-actions':
