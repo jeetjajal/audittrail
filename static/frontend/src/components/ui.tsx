@@ -275,32 +275,88 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="at-table-wrap">
-      <table className="at-table">
-        <thead>
-          <tr>
-            {columns.map((col) => (
-              <th key={col.key} style={col.width ? { width: col.width } : undefined}>
-                {col.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr
-              key={keyExtractor(row)}
-              onClick={() => onRowClick && onRowClick(row)}
-              style={{ cursor: onRowClick ? 'pointer' : 'default' }}
-            >
+    <>
+      <div className="at-table-wrap at-table-desktop">
+        <table className="at-table">
+          <thead>
+            <tr>
               {columns.map((col) => (
-                <td key={col.key}>{col.render(row)}</td>
+                <th key={col.key} style={col.width ? { width: col.width } : undefined}>
+                  {col.header}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={keyExtractor(row)}
+                onClick={() => onRowClick && onRowClick(row)}
+                style={{ cursor: onRowClick ? 'pointer' : 'default' }}
+              >
+                {columns.map((col) => (
+                  <td key={col.key}>{col.render(row)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="at-table-mobile-cards">
+        {rows.map((row) => (
+          <div
+            key={keyExtractor(row)}
+            onClick={() => onRowClick && onRowClick(row)}
+            role={onRowClick ? 'button' : undefined}
+            tabIndex={onRowClick ? 0 : undefined}
+            onKeyDown={(e) => {
+              if (onRowClick && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onRowClick(row);
+              }
+            }}
+            style={{
+              backgroundColor: '#FFFFFF',
+              border: `1px solid ${COLORS.border}`,
+              borderRadius: '10px',
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              cursor: onRowClick ? 'pointer' : 'default',
+            }}
+          >
+            {columns.map((col) => (
+              <div
+                key={col.key}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: '12px',
+                  fontSize: '12.5px',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    color: COLORS.textSecondary,
+                    flexShrink: 0,
+                    paddingTop: '2px',
+                  }}
+                >
+                  {col.header}
+                </span>
+                <div style={{ textAlign: 'right', minWidth: 0, wordBreak: 'break-word' }}>{col.render(row)}</div>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -310,7 +366,7 @@ export const SearchFilter: React.FC<{
   placeholder?: string;
   minWidth?: string;
 }> = ({ value, onChange, placeholder = 'Search...', minWidth = '240px' }) => (
-  <div style={{ position: 'relative', flex: '1 1 auto', minWidth }}>
+  <div style={{ position: 'relative', flex: '1 1 auto', minWidth: `min(100%, ${minWidth})` }}>
     <span
       style={{
         position: 'absolute',
@@ -614,8 +670,8 @@ export const SlideOverDrawer: React.FC<{
         onClick={(e) => e.stopPropagation()}
         style={{
           width,
-          maxWidth: '95vw',
-          height: '100%',
+          maxWidth: '100vw',
+          height: '100dvh',
           backgroundColor: '#FFFFFF',
           boxShadow: SHADOWS.drawer,
           display: 'flex',
@@ -808,8 +864,10 @@ export const ToastContainer: React.FC = () => {
     <div
       style={{
         position: 'fixed',
-        bottom: '20px',
-        right: '20px',
+        bottom: '76px',
+        right: '14px',
+        left: '14px',
+        marginLeft: 'auto',
         zIndex: 1200,
         display: 'flex',
         flexDirection: 'column',

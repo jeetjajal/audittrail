@@ -140,7 +140,7 @@ export const ReportsAnalytics: React.FC<ReportsProps> = () => {
         <LoadingState message="Compiling quality telemetry & sealed dossiers..." />
       ) : (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+          <div className="at-grid-kpi" style={{ marginBottom: '20px' }}>
             <KPIStatCard
               title="Total Incidents"
               value={overview?.incidents.total ?? 0}

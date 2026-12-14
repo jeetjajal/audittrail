@@ -267,7 +267,7 @@ export const CapaManagement: React.FC<CapaManagementProps> = ({ onNavigate }) =>
               onChange={(e) => setFormData({ ...formData, title: e.target.value })}
             />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '10px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Type</label>
               <select

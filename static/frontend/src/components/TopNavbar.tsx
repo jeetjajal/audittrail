@@ -2,22 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
 import { COLORS, SHADOWS } from '../styles/theme';
-import { IconBell, IconBuilding, IconSearch, IconShieldCheck } from './Icons';
+import { IconBell, IconBuilding, IconMenu, IconSearch, IconShieldCheck } from './Icons';
 
 interface TopNavbarProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
+  onOpenMobileMenu?: () => void;
 }
 
-export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
+export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMenu }) => {
   const {
     organization,
-    users,
     currentUser,
     currentPermissions,
     pendingApprovals,
-    tenantId,
-    setTenantId,
-    selectCurrentUser,
+    isAuthenticated,
+    logout,
   } = useAppContext();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -26,12 +25,6 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
   >([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
-  const [customTenantInput, setCustomTenantInput] = useState(tenantId);
-
-  useEffect(() => {
-    setCustomTenantInput(tenantId);
-  }, [tenantId]);
 
   useEffect(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -99,99 +92,38 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
     : 'QA';
 
   return (
-    <header
-      style={{
-        height: '60px',
-        backgroundColor: '#FFFFFF',
-        borderBottom: `1px solid ${COLORS.border}`,
-        padding: '0 24px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '16px',
-        flexShrink: 0,
-        position: 'relative',
-        zIndex: 40,
-      }}
-    >
-      {/* Left: Organization / Tenant Selector + Global Search */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1, minWidth: 0 }}>
-        <div style={{ position: 'relative' }}>
+    <header className="at-topnav">
+      {/* Left: Mobile Menu Trigger + Authenticated Organization Badge + Global Search */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+        {onOpenMobileMenu && (
           <button
             type="button"
-            onClick={() => setTenantMenuOpen((prev) => !prev)}
-            className="at-btn at-btn-secondary"
-            style={{ padding: '6px 12px', fontSize: '12.5px' }}
+            className="at-btn at-btn-secondary at-mobile-only"
+            style={{ padding: '7px 9px', minHeight: '38px' }}
+            aria-label="Open navigation menu"
+            onClick={onOpenMobileMenu}
           >
-            <IconBuilding size={15} color={COLORS.primary} />
-            <span style={{ maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {organization?.name || 'Loading Tenant...'}
-            </span>
-            {organization?.fda_establishment_id && (
-              <span className="at-mono" style={{ fontSize: '11px', color: COLORS.textSecondary }}>
-                • {organization.fda_establishment_id.startsWith('FEI') ? organization.fda_establishment_id : `FEI ${organization.fda_establishment_id}`}
-              </span>
-            )}
+            <IconMenu size={18} />
           </button>
-
-          {tenantMenuOpen && (
-            <div
-              style={{
-                position: 'absolute',
-                top: '110%',
-                left: 0,
-                width: '320px',
-                backgroundColor: '#FFFFFF',
-                border: `1px solid ${COLORS.border}`,
-                borderRadius: '10px',
-                boxShadow: SHADOWS.elevated,
-                padding: '14px',
-                zIndex: 100,
-              }}
-            >
-              <div style={{ fontSize: '12px', fontWeight: 700, color: COLORS.textMain, marginBottom: '6px' }}>
-                Active Organization / Tenant Context
-              </div>
-              <div style={{ fontSize: '11.5px', color: COLORS.textSecondary, marginBottom: '10px' }}>
-                PostgreSQL RLS isolates all queries to this Tenant UUID.
-              </div>
-              <input
-                type="text"
-                className="at-input at-mono"
-                style={{ fontSize: '11.5px', marginBottom: '10px' }}
-                value={customTenantInput}
-                onChange={(e) => setCustomTenantInput(e.target.value)}
-                aria-label="Tenant UUID"
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="at-btn at-btn-secondary"
-                  style={{ padding: '5px 10px', fontSize: '12px' }}
-                  onClick={() => setTenantMenuOpen(false)}
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  className="at-btn at-btn-primary"
-                  style={{ padding: '5px 10px', fontSize: '12px' }}
-                  onClick={() => {
-                    if (customTenantInput.trim()) {
-                      setTenantId(customTenantInput.trim());
-                    }
-                    setTenantMenuOpen(false);
-                  }}
-                >
-                  Switch Tenant
-                </button>
-              </div>
-            </div>
+        )}
+        <div
+          className="at-btn at-btn-secondary"
+          style={{ padding: '6px 10px', fontSize: '12px', cursor: 'default', minWidth: 0 }}
+          title="Authenticated Organization (server-enforced)"
+        >
+          <IconBuilding size={15} color={COLORS.primary} />
+          <span style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {organization?.name || (isAuthenticated ? 'Loading Tenant...' : 'AuditTrail AI')}
+          </span>
+          {organization?.fda_establishment_id && (
+            <span className="at-mono at-desktop-only" style={{ fontSize: '11px', color: COLORS.textSecondary }}>
+              • {organization.fda_establishment_id.startsWith('FEI') ? organization.fda_establishment_id : `FEI ${organization.fda_establishment_id}`}
+            </span>
           )}
         </div>
 
-        {/* Global Search */}
-        <div style={{ position: 'relative', flex: '1 1 280px', maxWidth: '420px' }}>
+        {/* Global Search (Desktop) */}
+        <div className="at-desktop-only" style={{ position: 'relative', flex: '1 1 260px', maxWidth: '400px' }}>
           <span
             style={{
               position: 'absolute',
@@ -360,6 +292,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
 
         {/* Role & Permission Indicator */}
         <div
+          className="at-desktop-only"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -379,7 +312,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
           {currentPermissions.length > 0 && <span>({currentPermissions.length} perms)</span>}
         </div>
 
-        {/* User Profile */}
+        {/* Authenticated User Profile (Read-Only) */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <div
             style={{
@@ -395,28 +328,23 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate }) => {
               fontWeight: 700,
               flexShrink: 0,
             }}
+            title={currentUser?.full_name || 'Guest'}
           >
             {initials}
           </div>
-          <select
-            aria-label="Active User Profile"
-            className="at-select"
-            value={currentUser?.id || ''}
-            onChange={(e) => e.target.value && selectCurrentUser(e.target.value)}
-            style={{ width: 'auto', minWidth: '170px', padding: '5px 8px', fontSize: '12.5px', fontWeight: 600 }}
-          >
-            {users.length === 0 ? (
-              <option value="">Dr. Eleanor Mitchell</option>
-            ) : (
-              users
-                .filter((u) => u.is_active)
-                .map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name}
-                  </option>
-                ))
-            )}
-          </select>
+          <div className="at-desktop-only" style={{ fontSize: '12.5px', fontWeight: 600, color: COLORS.textMain }}>
+            {currentUser?.full_name || 'Guest'}
+          </div>
+          {isAuthenticated && (
+            <button
+              type="button"
+              className="at-btn at-btn-secondary"
+              style={{ padding: '5px 10px', fontSize: '11.5px' }}
+              onClick={() => void logout()}
+            >
+              Sign Out
+            </button>
+          )}
         </div>
       </div>
     </header>

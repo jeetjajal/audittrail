@@ -150,7 +150,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({ incidentId, on
         {incident.is_mdr_reportable && <StatusBadge status="MDR REPORTABLE" />}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px', marginBottom: '20px' }}>
+      <div className="at-grid-auto" style={{ marginBottom: '20px' }}>
         <div className="at-card" style={{ padding: '20px' }}>
           <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: '0 0 10px 0' }}>Incident Overview</h2>
           <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', lineHeight: 1.55 }}>{incident.description}</p>
@@ -204,7 +204,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({ incidentId, on
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
+      <div className="at-grid-auto">
         <div className="at-card" style={{ padding: '20px' }}>
           <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: '0 0 12px 0' }}>Attached Evidence ({evidence.length})</h2>
           {evidence.length === 0 ? (

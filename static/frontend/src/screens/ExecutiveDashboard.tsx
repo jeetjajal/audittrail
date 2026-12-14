@@ -174,14 +174,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
       ) : (
         <>
           {/* 4 Top-Level KPI Cards */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
-              gap: '16px',
-              marginBottom: '22px',
-            }}
-          >
+          <div className="at-grid-kpi" style={{ marginBottom: '22px' }}>
             <KPIStatCard
               title="Open Incidents"
               value={openIncidentsCount}
@@ -227,14 +220,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
           </div>
 
           {/* Middle Grid: Incident Trend Chart + Right-Side Approval Queue */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-              gap: '20px',
-              marginBottom: '22px',
-            }}
-          >
+          <div className="at-grid-auto" style={{ marginBottom: '22px' }}>
             {/* A. Incident Trend Chart */}
             <section className="at-card" style={{ padding: '20px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', gap: '10px', flexWrap: 'wrap' }}>
@@ -447,13 +433,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
           </div>
 
           {/* Bottom Grid: Active Quality Incidents + C. Recent Activities */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))',
-              gap: '20px',
-            }}
-          >
+          <div className="at-grid-auto">
             <section className="at-card" style={{ padding: '20px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
                 <div>

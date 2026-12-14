@@ -410,7 +410,7 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
           </form>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(320px, 1fr)', gap: '20px', alignItems: 'start' }}>
+        <div className="at-grid-2-1">
           {/* Left Main Workspace */}
           <div className="at-card" style={{ padding: '20px' }}>
             {/* 5 Tabs */}

@@ -95,7 +95,7 @@ export const OrganizationSettings: React.FC = () => {
         }
       />
 
-      <form onSubmit={handleSave} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
+      <form onSubmit={handleSave} className="at-grid-auto">
         <section className="at-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <IconBuilding size={18} color={COLORS.primary} />

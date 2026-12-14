@@ -24,6 +24,8 @@ interface AppSidebarProps {
   selectedIncidentId?: string;
   selectedCapaId?: string;
   pendingCount: number;
+  isMobileDrawer?: boolean;
+  onCloseMobileDrawer?: () => void;
 }
 
 interface NavItem {
@@ -41,6 +43,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onToggleCollapse,
   selectedIncidentId,
   pendingCount,
+  isMobileDrawer = false,
+  onCloseMobileDrawer,
 }) => {
   const navGroups: Array<{ title: string; items: NavItem[] }> = [
     {
@@ -90,8 +94,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
   return (
     <aside
+      className={isMobileDrawer ? undefined : 'at-sidebar-desktop'}
       style={{
-        width: collapsed ? '72px' : '248px',
+        width: isMobileDrawer ? '268px' : collapsed ? '72px' : '248px',
+        height: '100%',
         backgroundColor: COLORS.sidebar,
         color: '#FFFFFF',
         display: 'flex',
@@ -140,8 +146,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         )}
         <button
           type="button"
-          onClick={onToggleCollapse}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          onClick={isMobileDrawer ? onCloseMobileDrawer : onToggleCollapse}
+          aria-label={isMobileDrawer ? 'Close navigation' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           style={{
             border: 'none',
             background: 'rgba(255,255,255,0.07)',
@@ -185,7 +191,12 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     key={item.id}
                     type="button"
                     disabled={item.disabled}
-                    onClick={() => !item.disabled && onSelectScreen(item.id)}
+                    onClick={() => {
+                      if (!item.disabled) {
+                        onSelectScreen(item.id);
+                        onCloseMobileDrawer?.();
+                      }
+                    }}
                     title={collapsed ? item.label : undefined}
                     style={{
                       display: 'flex',

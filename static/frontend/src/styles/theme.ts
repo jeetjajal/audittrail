@@ -168,6 +168,110 @@ const GLOBAL_CSS = `
     color: ${COLORS.primary};
     border-bottom-color: ${COLORS.primary};
   }
+
+  /* Responsive App & Web Layout Utilities */
+  .at-main-scroll {
+    flex: 1;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 24px 28px;
+    min-width: 0;
+  }
+  .at-topnav {
+    height: 60px;
+    background-color: #FFFFFF;
+    border-bottom: 1px solid ${COLORS.border};
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 40;
+  }
+  .at-grid-2-1 {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  .at-grid-auto {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 20px;
+  }
+  .at-grid-kpi {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 16px;
+  }
+  .at-table-mobile-cards {
+    display: none;
+  }
+  .at-mobile-only {
+    display: none !important;
+  }
+  .at-mobile-bottom-nav {
+    display: none;
+  }
+
+  @media (max-width: 1024px) {
+    .at-grid-2-1 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 768px) {
+    .at-desktop-only {
+      display: none !important;
+    }
+    .at-mobile-only {
+      display: inline-flex !important;
+    }
+    .at-sidebar-desktop {
+      display: none !important;
+    }
+    .at-topnav {
+      padding: 0 12px;
+      height: 56px;
+      gap: 8px;
+    }
+    .at-main-scroll {
+      padding: 14px 14px calc(76px + env(safe-area-inset-bottom, 0px)) 14px;
+    }
+    .at-btn {
+      min-height: 40px;
+      padding: 8px 12px;
+    }
+    .at-input, .at-select, .at-textarea {
+      font-size: 16px;
+      min-height: 40px;
+    }
+    .at-table-desktop {
+      display: none;
+    }
+    .at-table-mobile-cards {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+    }
+    .at-mobile-bottom-nav {
+      display: flex;
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 60;
+      background: #FFFFFF;
+      border-top: 1px solid ${COLORS.border};
+      padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)) 6px;
+      justify-content: space-around;
+      align-items: center;
+      box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+    }
+  }
 `;
 
 export const GlobalDesignStyles: React.FC = () =>
