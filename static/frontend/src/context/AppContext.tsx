@@ -55,7 +55,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalStep[]>([]);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(Boolean(getApiBearerToken()));
   const [isDemoMode, setIsDemoModeState] = useState<boolean>(() => {
-    const enabled = typeof window !== 'undefined' && window.location.search.includes('demo=1');
+    if (typeof window === 'undefined') return false;
+    if (window.location.search.includes('demo=0')) {
+      setApiDemoMode(false);
+      return false;
+    }
+    const isLocalHost =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const enabled =
+      window.location.search.includes('demo=1') ||
+      (isLocalHost && !ForgeBridgeClient.isForgeRuntime() && !getApiBearerToken());
     setApiDemoMode(enabled);
     return enabled;
   });
