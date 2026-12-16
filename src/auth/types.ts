@@ -31,7 +31,15 @@ export type AuthErrorCode =
   | 'IDENTITY_NOT_FOUND'
   | 'WEAK_PASSWORD'
   | 'PASSWORD_HASH_FAILED'
-  | 'EMAIL_DELIVERY_FAILED';
+  | 'EMAIL_DELIVERY_FAILED'
+  | 'REGISTRATION_CONFLICT'
+  | 'RATE_LIMITED'
+  | 'CSRF_INVALID'
+  | 'SERVICE_UNAVAILABLE'
+  | 'OUTBOX_CRYPTO_INVALID'
+  | 'OUTBOX_CRYPTO_KEY_NOT_FOUND'
+  | 'OUTBOX_ENCRYPTION_FAILED'
+  | 'OUTBOX_DECRYPTION_FAILED';
 
 export class AuthServiceError extends Error {
   public readonly code: AuthErrorCode;

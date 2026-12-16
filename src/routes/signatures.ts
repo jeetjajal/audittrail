@@ -1,145 +1,129 @@
-import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import crypto from 'crypto';
-import { withTenantTransaction } from '../middleware/tenant-context';
-import { AuditService, canonicalizeJson } from '../services/audit-service';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { createRemoteJWKSet } from 'jose';
+import { config } from '../config';
+import { requirePermission } from '../middleware/auth-rbac';
+import { FitJwksKeyResolver } from '../middleware/fit-verifier';
+import {
+  getRequestSourceIp,
+  getRequestUserAgent,
+  parseZodOrReply,
+  sendSafeDomainError,
+} from '../middleware/route-helpers';
+import {
+  SIGNATURE_DOMAIN_ERRORS,
+  SignatureService,
+} from '../services/signature-service';
 
-interface ExecuteSignatureBody {
-  approvalStepId: string;
-  meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
-  reauthMechanism: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
-  reauthProofToken: string; // Proof of step-up authentication
+const CHALLENGE_JWKS = createRemoteJWKSet(new URL(config.forgeJwksUrl), {
+  cooldownDuration: 30000,
+  cacheMaxAge: 600000,
+});
+
+const createChallengeSchema = z
+  .object({
+    approvalStepId: z.string().uuid(),
+    meaningOfSignature: z.enum(['AUTHORED', 'REVIEWED', 'APPROVED', 'VERIFIED']),
+    reauthMechanism: z
+      .enum(['PASSWORD_STEP_UP', 'MFA_TOTP', 'FIDO2_PASSKEY', 'ATLASSIAN_REAUTH_JWT'])
+      .default('PASSWORD_STEP_UP'),
+  })
+  .strict();
+
+const executeSignatureSchema = z
+  .object({
+    approvalStepId: z.string().uuid(),
+    meaningOfSignature: z.enum(['AUTHORED', 'REVIEWED', 'APPROVED', 'VERIFIED']),
+    reauthMechanism: z.enum([
+      'PASSWORD_STEP_UP',
+      'MFA_TOTP',
+      'FIDO2_PASSKEY',
+      'ATLASSIAN_REAUTH_JWT',
+    ]),
+    challengeId: z.string().uuid(),
+    challengeToken: z.string().trim().min(16).max(512),
+    password: z.string().min(1).max(1024).optional(),
+    reauthProofToken: z.string().trim().min(16).max(4096).optional(),
+  })
+  .strict();
+
+export interface SignatureRoutesOptions {
+  fitJwksResolver?: FitJwksKeyResolver;
 }
 
-export async function signatureRoutes(fastify: FastifyInstance): Promise<void> {
-  // POST /api/v1/signatures/execute
-  fastify.post('/execute', async (req: FastifyRequest<{ Body: ExecuteSignatureBody }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const body = req.body;
-    const correlationId = req.correlationId;
-    const ipAddress = req.ip || '127.0.0.1';
-    const userAgent = req.headers['user-agent'] || 'Unknown-Client';
+export async function signatureRoutes(
+  fastify: FastifyInstance,
+  options: SignatureRoutesOptions = {}
+): Promise<void> {
+  const jwksResolver = options.fitJwksResolver ?? CHALLENGE_JWKS;
 
-    const signatureResult = await withTenantTransaction(orgId, async (client) => {
-      // 1. Fetch approval step and workflow context
-      const stepRes = await client.query(
-        `SELECT s.id, s.workflow_id, s.step_name, s.status, s.required_role_id,
-                w.entity_type, w.entity_id
-         FROM approval_steps s
-         JOIN approval_workflows w ON s.organization_id = w.organization_id AND s.workflow_id = w.id
-         WHERE s.organization_id = $1 AND s.id = $2;`,
-        [orgId, body.approvalStepId]
-      );
-
-      if (stepRes.rows.length === 0) {
-        throw new Error('APPROVAL_STEP_NOT_FOUND');
-      }
-      const step = stepRes.rows[0];
-
-      if (step.status === 'COMPLETED') {
-        throw new Error('APPROVAL_STEP_ALREADY_COMPLETED');
+  // POST /api/v1/signatures/challenges - Issue bound step-up signature challenge
+  fastify.post(
+    '/challenges',
+    { preHandler: requirePermission('signature:execute') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
+      const authContext = req.authContext!;
+      const body = parseZodOrReply(createChallengeSchema, req.body, reply);
+      if (!body) {
+        return;
       }
 
-      // 2. Fetch authenticated signer user
-      const userRes = await client.query(
-        `SELECT u.id, u.full_name, u.job_title
-         FROM users u
-         JOIN user_roles ur ON u.organization_id = ur.organization_id AND u.id = ur.user_id
-         WHERE u.organization_id = $1 AND ur.role_id = $2
-         LIMIT 1;`,
-        [orgId, step.required_role_id]
-      );
+      try {
+        const challenge = await SignatureService.createStepUpChallenge({
+          organizationId: orgId,
+          authContext,
+          approvalStepId: body.approvalStepId,
+          meaningOfSignature: body.meaningOfSignature,
+          reauthMechanism: body.reauthMechanism,
+          ipAddress: getRequestSourceIp(req),
+          correlationId: req.correlationId,
+        });
 
-      if (userRes.rows.length === 0) {
-        throw new Error('SIGNER_NOT_AUTHORIZED_FOR_STEP_ROLE');
+        return reply.status(201).send(challenge);
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, SIGNATURE_DOMAIN_ERRORS);
       }
-      const signer = userRes.rows[0];
+    }
+  );
 
-      // 3. Verify step-up re-authentication token
-      if (!body.reauthProofToken || body.reauthProofToken.length < 6) {
-        throw new Error('INVALID_REAUTHENTICATION_PROOF');
-      }
-
-      // 4. Fetch the canonical target entity record state to compute record digest
-      let targetEntityRow: Record<string, unknown> = {};
-      if (step.entity_type === 'CAPA') {
-        const capaRes = await client.query('SELECT * FROM capas WHERE organization_id = $1 AND id = $2;', [orgId, step.entity_id]);
-        targetEntityRow = capaRes.rows[0] || {};
-      } else if (step.entity_type === 'INCIDENT') {
-        const incRes = await client.query('SELECT * FROM incidents WHERE organization_id = $1 AND id = $2;', [orgId, step.entity_id]);
-        targetEntityRow = incRes.rows[0] || {};
-      } else {
-        const invRes = await client.query('SELECT * FROM investigations WHERE organization_id = $1 AND id = $2;', [orgId, step.entity_id]);
-        targetEntityRow = invRes.rows[0] || {};
+  // POST /api/v1/signatures/execute - Consume step-up challenge & persist Part 11 e-signature
+  fastify.post(
+    '/execute',
+    { preHandler: requirePermission('signature:execute') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
+      const authContext = req.authContext!;
+      const body = parseZodOrReply(executeSignatureSchema, req.body, reply);
+      if (!body) {
+        return;
       }
 
-      // Compute cryptographic record digest (SHA-256 over RFC 8785 canonical JSON)
-      const canonicalRecord = canonicalizeJson(targetEntityRow);
-      const recordDigestSha256 = crypto.createHash('sha256').update(canonicalRecord).digest('hex');
+      try {
+        const signatureResult = await SignatureService.executeApprovalSignature({
+          organizationId: orgId,
+          authContext,
+          approvalStepId: body.approvalStepId,
+          meaningOfSignature: body.meaningOfSignature,
+          reauthMechanism: body.reauthMechanism,
+          challengeId: body.challengeId,
+          challengeToken: body.challengeToken,
+          password: body.password,
+          reauthProofToken: body.reauthProofToken,
+          ipAddress: getRequestSourceIp(req),
+          userAgent: getRequestUserAgent(req),
+          correlationId: req.correlationId,
+          fitJwksResolver: jwksResolver,
+          logger: req.log,
+        });
 
-      // 5. Compute signature manifest hash
-      const signedAt = new Date().toISOString();
-      const manifestPayload = `${signer.id}|${signedAt}|${recordDigestSha256}|${body.meaningOfSignature}|${body.reauthMechanism}`;
-      const signatureManifestHash = crypto.createHash('sha256').update(manifestPayload).digest('hex');
-
-      // 6. Insert into electronic_signatures
-      const insertSigSql = `
-        INSERT INTO electronic_signatures (
-          organization_id, approval_step_id, signer_id, signer_name_snapshot, signer_title_snapshot,
-          meaning_of_signature, reauth_mechanism, signed_at, ip_address, user_agent,
-          record_digest_sha256, signature_manifest_hash
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-        RETURNING id, signed_at;
-      `;
-      const sigRes = await client.query(insertSigSql, [
-        orgId,
-        body.approvalStepId,
-        signer.id,
-        signer.full_name,
-        signer.job_title || 'Authorized Quality Representative',
-        body.meaningOfSignature,
-        body.reauthMechanism,
-        signedAt,
-        ipAddress,
-        userAgent,
-        recordDigestSha256,
-        signatureManifestHash,
-      ]);
-      const signature = sigRes.rows[0];
-
-      // 7. Advance step status to COMPLETED
-      await client.query(
-        `UPDATE approval_steps SET status = 'COMPLETED' WHERE organization_id = $1 AND id = $2;`,
-        [orgId, body.approvalStepId]
-      );
-
-      // 8. Record audit event
-      await AuditService.recordAuditEvent(client, {
-        organizationId: orgId,
-        entityName: 'electronic_signatures',
-        entityId: signature.id,
-        action: 'APPROVE',
-        actorId: signer.id,
-        correlationId,
-        reasonForChange: `Executed 21 CFR Part 11 Electronic Signature (${body.meaningOfSignature})`,
-        afterState: {
-          signatureId: signature.id,
-          signer: signer.full_name,
-          meaning: body.meaningOfSignature,
-          recordDigestSha256,
-        },
-      });
-
-      return {
-        signatureId: signature.id,
-        signerName: signer.full_name,
-        meaning: body.meaningOfSignature,
-        signedAt: signature.signed_at,
-        recordDigestSha256,
-        signatureManifestHash,
-        status: 'COMPLETED',
-      };
-    });
-
-    reply.status(200).send(signatureResult);
-  });
+        return reply.status(200).send({
+          ...signatureResult,
+          meaningOfSignature: signatureResult.meaning,
+        });
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, SIGNATURE_DOMAIN_ERRORS);
+      }
+    }
+  );
 }

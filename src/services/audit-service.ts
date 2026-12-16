@@ -17,12 +17,13 @@ export function canonicalizeJson(obj: unknown): string {
     return '[' + obj.map((item) => canonicalizeJson(item)).join(',') + ']';
   }
 
-  // Lexicographical UTF-16 code point sort of keys
-  const sortedKeys = Object.keys(obj as Record<string, unknown>).sort();
+  // Lexicographical UTF-16 code point sort of keys (RFC 8785 / ECMA-262 property omission of undefined)
+  const sortedKeys = Object.keys(obj as Record<string, unknown>)
+    .filter((key) => (obj as Record<string, unknown>)[key] !== undefined)
+    .sort();
   const pairs = sortedKeys.map((key) => {
     const val = (obj as Record<string, unknown>)[key];
-    const serializedVal = val === undefined || val === null ? 'null' : canonicalizeJson(val);
-    return JSON.stringify(key) + ':' + serializedVal;
+    return JSON.stringify(key) + ':' + canonicalizeJson(val);
   });
 
   return '{' + pairs.join(',') + '}';
@@ -88,13 +89,21 @@ export class AuditService {
     fromSeq: number,
     toSeq: number
   ): Promise<ChainVerificationResult> {
+    if (!Number.isInteger(fromSeq) || !Number.isInteger(toSeq) || fromSeq < 1 || toSeq < fromSeq) {
+      return {
+        isValid: false,
+        totalEventsVerified: 0,
+        failureReason: 'INVALID_SEQUENCE_RANGE: fromSeq must be >= 1 and <= toSeq',
+      };
+    }
+
     const query = `
       SELECT sequence_number, previous_event_hash, event_hash,
              entity_name, entity_id, action, actor_id,
              fn_canonical_json_text(before_state) as canonical_before,
              fn_canonical_json_text(after_state) as canonical_after,
              reason_for_change,
-             to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_iso
+             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_iso
       FROM audit_events
       WHERE organization_id = $1 AND sequence_number BETWEEN $2 AND $3
       ORDER BY sequence_number ASC;
@@ -104,7 +113,54 @@ export class AuditService {
     const events = res.rows;
 
     if (events.length === 0) {
+      const counterRes = await client.query<{ current_sequence: string | number }>(
+        'SELECT current_sequence FROM audit_sequence_counters WHERE organization_id = $1;',
+        [organizationId]
+      );
+      const currentSeq = Number(counterRes.rows[0]?.current_sequence || 0);
+      if (currentSeq >= fromSeq) {
+        return {
+          isValid: false,
+          totalEventsVerified: 0,
+          brokenSequenceNumber: fromSeq,
+          failureReason: `SEQUENCE_GAP_DETECTED: Audit events missing for active tenant sequence range ${fromSeq}-${toSeq}`,
+        };
+      }
       return { isValid: true, totalEventsVerified: 0 };
+    }
+
+    // Verify genesis or predecessor anchor hash before sequence loop
+    if (fromSeq === 1) {
+      if (Number(events[0].sequence_number) === 1 && events[0].previous_event_hash !== '0'.repeat(64)) {
+        return {
+          isValid: false,
+          totalEventsVerified: 0,
+          brokenSequenceNumber: 1,
+          failureReason: 'GENESIS_HASH_INVALID: Sequence 1 previous_event_hash must equal zero genesis hash',
+        };
+      }
+    } else {
+      const priorRes = await client.query<{ event_hash: string }>(
+        `SELECT event_hash FROM audit_events
+         WHERE organization_id = $1 AND sequence_number = $2;`,
+        [organizationId, fromSeq - 1]
+      );
+      if (priorRes.rows.length === 0) {
+        return {
+          isValid: false,
+          totalEventsVerified: 0,
+          brokenSequenceNumber: fromSeq - 1,
+          failureReason: `MISSING_PREDECESSOR_EVENT: Predecessor sequence ${fromSeq - 1} not found`,
+        };
+      }
+      if (events[0].previous_event_hash !== priorRes.rows[0].event_hash) {
+        return {
+          isValid: false,
+          totalEventsVerified: 0,
+          brokenSequenceNumber: fromSeq,
+          failureReason: `HASH_LINK_CORRUPTED: Sequence ${fromSeq} previous_hash does not match predecessor ${fromSeq - 1}`,
+        };
+      }
     }
 
     for (let i = 0; i < events.length; i++) {

@@ -9,10 +9,20 @@ export const dbPool = new Pool({
   connectionTimeoutMillis: 5000,
 });
 
-// In-memory tenant cache: installationId -> organizationId (TTL: 5 minutes)
+// Bounded in-memory tenant cache: `${installationId}::${cloudId}` -> organizationId (TTL: 60s)
+const MAX_TENANT_CACHE_ENTRIES = 5000;
+const TENANT_CACHE_TTL_MS = 60_000;
 const tenantCache = new Map<string, { orgId: string; expiresAt: number }>();
 
-export async function resolveTenantOrganization(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+export function clearTenantCacheForTesting(): void {
+  tenantCache.clear();
+}
+
+export async function resolveTenantOrganization(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  pool: Pool = dbPool
+): Promise<void> {
   if (req.tenantOrganizationId) {
     return;
   }
@@ -23,21 +33,38 @@ export async function resolveTenantOrganization(req: FastifyRequest, reply: Fast
     return;
   }
 
-  const cacheKey = forgeCtx.installationId;
+  const cacheKey = `${forgeCtx.installationId}::${forgeCtx.cloudId ?? ''}`;
   const cached = tenantCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     req.tenantOrganizationId = cached.orgId;
     return;
   }
+  if (cached) {
+    tenantCache.delete(cacheKey);
+  }
 
-  // Lookup organization by installation ID or cloud ID
-  const client = await dbPool.connect();
+  // Lookup organization via narrowly scoped SECURITY DEFINER function (FORCE RLS safe)
+  let client: PoolClient;
   try {
-    const result = await client.query(
-      `SELECT id FROM organizations 
-       WHERE atlassian_installation_id = $1 OR atlassian_cloud_id = $2 
-       LIMIT 1;`,
-      [forgeCtx.installationId, forgeCtx.cloudId || '']
+    client = await pool.connect();
+  } catch (err) {
+    req.log.error(
+      { event: 'TENANT_RESOLUTION_POOL_ERROR', errName: (err as Error)?.name || 'Error', correlationId: req.correlationId },
+      'Failed to acquire database connection for tenant resolution'
+    );
+    reply.status(503).send({
+      statusCode: 503,
+      error: 'TENANT_RESOLUTION_UNAVAILABLE',
+      message: 'Unable to verify organization context',
+    });
+    return;
+  }
+
+  try {
+    const result = await client.query<{ organization_id: string; is_active: boolean }>(
+      `SELECT organization_id, is_active
+       FROM public.fn_auth_lookup_organization_by_atlassian($1, $2);`,
+      [forgeCtx.installationId, forgeCtx.cloudId ?? null]
     );
 
     if (result.rows.length === 0) {
@@ -49,9 +76,35 @@ export async function resolveTenantOrganization(req: FastifyRequest, reply: Fast
       return;
     }
 
-    const orgId = result.rows[0].id;
-    tenantCache.set(cacheKey, { orgId, expiresAt: Date.now() + 300000 });
+    const row = result.rows[0];
+    if (!row.is_active) {
+      reply.status(403).send({
+        statusCode: 403,
+        error: 'TENANT_INACTIVE',
+        message: 'This organization is inactive',
+      });
+      return;
+    }
+
+    const orgId = row.organization_id;
+    if (tenantCache.size >= MAX_TENANT_CACHE_ENTRIES) {
+      const oldestKey = tenantCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        tenantCache.delete(oldestKey);
+      }
+    }
+    tenantCache.set(cacheKey, { orgId, expiresAt: Date.now() + TENANT_CACHE_TTL_MS });
     req.tenantOrganizationId = orgId;
+  } catch (err) {
+    req.log.error(
+      { event: 'TENANT_RESOLUTION_QUERY_ERROR', errName: (err as Error)?.name || 'Error', correlationId: req.correlationId },
+      'Tenant resolution lookup failed'
+    );
+    reply.status(503).send({
+      statusCode: 503,
+      error: 'TENANT_RESOLUTION_UNAVAILABLE',
+      message: 'Unable to verify organization context',
+    });
   } finally {
     client.release();
   }
@@ -64,9 +117,10 @@ export async function resolveTenantOrganization(req: FastifyRequest, reply: Fast
  */
 export async function withTenantTransaction<T>(
   organizationId: string,
-  callback: (client: PoolClient) => Promise<T>
+  callback: (client: PoolClient) => Promise<T>,
+  pool: Pool = dbPool
 ): Promise<T> {
-  const client = await dbPool.connect();
+  const client = await pool.connect();
   try {
     await client.query('BEGIN;');
     // Transaction-scoped context (is_local = true) - automatically clears when COMMIT/ROLLBACK occurs

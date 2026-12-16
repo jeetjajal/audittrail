@@ -4,6 +4,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import crypto from 'crypto';
@@ -87,8 +88,101 @@ export class S3Service {
   private static s3ClientInstance: S3Client | null = null;
   private static cachedClientSignature: string | null = null;
   private static testingClientOverride: S3Client | null = null;
+  private static readonly MAX_MOCK_STORE_ENTRIES = 200;
+  private static readonly MAX_MOCK_STORE_TOTAL_BYTES = 100 * 1024 * 1024;
   // Bounded local dev/test store when live B2/S3 credentials are inactive
   private static mockObjectStore: Map<string, MockStoredObject> = new Map();
+
+  private static assertStorageConfiguredIfProduction(): void {
+    const env = (process.env.NODE_ENV || config.environment || 'development').toLowerCase();
+    if ((env === 'production' || env === 'staging') && !this.isConfigured()) {
+      throw new StorageServiceError(
+        'STORAGE_NOT_CONFIGURED',
+        `Object storage (Cloudflare R2 / S3) must be configured in '${env}' environment`,
+        503
+      );
+    }
+  }
+
+  public static verifyMagicBytes(buffer: Buffer, mimeType: string): void {
+    if (!buffer || buffer.length === 0) {
+      throw new StorageServiceError('EMPTY_FILE_NOT_ALLOWED', 'Evidence file cannot be empty', 400);
+    }
+
+    if (mimeType === 'application/pdf') {
+      if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        throw new StorageServiceError(
+          'INVALID_FILE_CONTENT',
+          'File content does not match declared application/pdf signature',
+          400
+        );
+      }
+    } else if (mimeType === 'image/png') {
+      const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (buffer.length < 8 || !buffer.subarray(0, 8).equals(pngSig)) {
+        throw new StorageServiceError(
+          'INVALID_FILE_CONTENT',
+          'File content does not match declared image/png signature',
+          400
+        );
+      }
+    } else if (mimeType === 'image/jpeg') {
+      if (buffer.length < 3 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+        throw new StorageServiceError(
+          'INVALID_FILE_CONTENT',
+          'File content does not match declared image/jpeg signature',
+          400
+        );
+      }
+    } else if (mimeType === 'image/tiff') {
+      const le = buffer.length >= 4 && buffer[0] === 0x49 && buffer[1] === 0x49 && buffer[2] === 0x2a && buffer[3] === 0x00;
+      const be = buffer.length >= 4 && buffer[0] === 0x4d && buffer[1] === 0x4d && buffer[2] === 0x00 && buffer[3] === 0x2a;
+      if (!le && !be) {
+        throw new StorageServiceError(
+          'INVALID_FILE_CONTENT',
+          'File content does not match declared image/tiff signature',
+          400
+        );
+      }
+    } else if (
+      mimeType === 'application/zip' ||
+      mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ) {
+      if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+        throw new StorageServiceError(
+          'INVALID_FILE_CONTENT',
+          `File content does not match declared ${mimeType} archive signature`,
+          400
+        );
+      }
+    }
+  }
+
+  private static putBoundedMockObject(key: string, entry: MockStoredObject): void {
+    let totalBytes = entry.buffer.length;
+    for (const [k, existing] of this.mockObjectStore.entries()) {
+      if (k !== key) {
+        totalBytes += existing.buffer.length;
+      }
+    }
+
+    while (
+      this.mockObjectStore.size >= this.MAX_MOCK_STORE_ENTRIES ||
+      totalBytes > this.MAX_MOCK_STORE_TOTAL_BYTES
+    ) {
+      const oldestKey = this.mockObjectStore.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      const evicted = this.mockObjectStore.get(oldestKey);
+      this.mockObjectStore.delete(oldestKey);
+      if (evicted) {
+        totalBytes -= evicted.buffer.length;
+      }
+    }
+
+    this.mockObjectStore.set(key, entry);
+  }
 
   public static getStorageSettings() {
     const endpoint = process.env.S3_ENDPOINT || config.s3Endpoint;
@@ -276,6 +370,9 @@ export class S3Service {
     if (!UUID_SEGMENT_REGEX.test(authenticatedOrgId)) {
       throw new StorageServiceError('INVALID_TENANT', 'Authenticated organization ID is invalid', 403);
     }
+    if (!UUID_SEGMENT_REGEX.test(uuid)) {
+      throw new StorageServiceError('INVALID_OBJECT_KEY', 'Object UUID segment is invalid', 400);
+    }
     const cleanName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
     return `evidence/${authenticatedOrgId}/${uuid}/${cleanName}`;
   }
@@ -345,7 +442,12 @@ export class S3Service {
     // Strict canonical match: evidence/{tenantId}/{uuid}/{filename}
     const remainder = rawKey.slice(expectedPrefix.length);
     const segments = remainder.split('/');
-    if (segments.length !== 2 || !segments[0] || !segments[1] || segments[1] === '.') {
+    if (
+      segments.length !== 2 ||
+      !UUID_SEGMENT_REGEX.test(segments[0]) ||
+      !segments[1] ||
+      segments[1] === '.'
+    ) {
       throw new StorageServiceError(
         'INVALID_OBJECT_KEY',
         'Object key must conform to evidence/{tenantId}/{uuid}/{filename}',
@@ -393,6 +495,8 @@ export class S3Service {
     retainUntil.setFullYear(retainUntil.getFullYear() + retentionYears);
     const retentionUntilDateStr = retainUntil.toISOString();
 
+    this.assertStorageConfiguredIfProduction();
+
     if (this.isConfigured()) {
       try {
         const client = this.getClient();
@@ -401,8 +505,11 @@ export class S3Service {
           Key: s3Key,
           ContentType: mimeType,
         };
+        if (fileSizeBytes !== undefined) {
+          commandInput.ContentLength = fileSizeBytes;
+        }
 
-        // Keep Object Lock opt-in only; B2 bucket audittrail-evidence has Object Lock disabled
+        // Keep Object Lock opt-in only
         if (settings.objectLockEnabled) {
           commandInput.ObjectLockMode = settings.objectLockMode;
           commandInput.ObjectLockRetainUntilDate = retainUntil;
@@ -458,6 +565,8 @@ export class S3Service {
     const safeDispositionName = fileName
       ? path.basename(fileName).replace(/["\\\r\n]/g, '_')
       : undefined;
+
+    this.assertStorageConfiguredIfProduction();
 
     if (this.isConfigured()) {
       try {
@@ -525,6 +634,8 @@ export class S3Service {
     const { sha256Checksum, fileSizeBytes } = this.computeSha256(buffer);
     const s3Uri = `s3://${bucket}/${authorizedKey}`;
 
+    this.assertStorageConfiguredIfProduction();
+
     if (this.isConfigured()) {
       try {
         const client = this.getClient();
@@ -552,7 +663,7 @@ export class S3Service {
     }
 
     const versionId = crypto.randomUUID();
-    this.mockObjectStore.set(authorizedKey, {
+    this.putBoundedMockObject(authorizedKey, {
       buffer: Buffer.from(buffer),
       contentType: mimeType,
       versionId,
@@ -598,11 +709,21 @@ export class S3Service {
       );
     }
 
+    if (!ALLOWED_EVIDENCE_MIME_TYPES[mimeType]) {
+      throw new StorageServiceError(
+        'INVALID_FILE_TYPE',
+        `Unsupported MIME type: ${mimeType || 'empty'}`,
+        400
+      );
+    }
+
+    this.verifyMagicBytes(buffer, mimeType);
+
     const { sha256Checksum, fileSizeBytes } = this.computeSha256(buffer);
     const versionId = crypto.randomUUID();
-    this.mockObjectStore.set(authorizedKey, {
+    this.putBoundedMockObject(authorizedKey, {
       buffer: Buffer.from(buffer),
-      contentType: mimeType || 'application/octet-stream',
+      contentType: mimeType,
       versionId,
       uploadedAt: new Date().toISOString(),
     });
@@ -627,6 +748,7 @@ export class S3Service {
     s3UriOrKey: string;
     expectedSha256?: string;
     expectedSizeBytes?: number;
+    expectedMimeType?: string;
     requireActiveBucket?: boolean;
   }): Promise<VerifiedObjectResult> {
     const {
@@ -634,8 +756,11 @@ export class S3Service {
       s3UriOrKey,
       expectedSha256,
       expectedSizeBytes,
+      expectedMimeType,
       requireActiveBucket = false,
     } = options;
+
+    this.assertStorageConfiguredIfProduction();
 
     if (expectedSha256 !== undefined && !SHA256_HEX_REGEX.test(expectedSha256)) {
       throw new StorageServiceError(
@@ -705,6 +830,9 @@ export class S3Service {
         );
       }
       const hashed = this.computeSha256(mockObj.buffer);
+      if (expectedMimeType) {
+        this.verifyMagicBytes(mockObj.buffer, expectedMimeType);
+      }
       computedSha256 = hashed.sha256Checksum;
       actualByteLength = hashed.fileSizeBytes;
       versionId = mockObj.versionId;
@@ -762,6 +890,7 @@ export class S3Service {
     expectedSha256: string;
   }): Promise<{ buffer: Buffer; sha256Checksum: string; fileSizeBytes: number; contentType?: string }> {
     const { organizationId, s3UriOrKey, expectedSha256 } = options;
+    this.assertStorageConfiguredIfProduction();
     const { bucket, s3Key } = this.parseAndAuthorizeTenantKey(organizationId, s3UriOrKey);
     const { maxFileSizeBytes } = this.getStorageSettings();
 
@@ -806,6 +935,23 @@ export class S3Service {
   public static getMockObject(organizationId: string, s3Key: string): MockStoredObject | null {
     const { s3Key: authorizedKey } = this.parseAndAuthorizeTenantKey(organizationId, s3Key);
     return this.mockObjectStore.get(authorizedKey) || null;
+  }
+
+  public static async deleteRejectedObject(options: {
+    organizationId: string;
+    s3UriOrKey: string;
+  }): Promise<void> {
+    const { bucket, s3Key } = this.parseAndAuthorizeTenantKey(options.organizationId, options.s3UriOrKey);
+    if (this.isConfigured()) {
+      try {
+        const client = this.getClient();
+        await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: s3Key }));
+      } catch {
+        // Best-effort orphan cleanup
+      }
+      return;
+    }
+    this.mockObjectStore.delete(s3Key);
   }
 
   /**

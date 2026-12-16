@@ -1,25 +1,45 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import crypto from 'crypto';
+import { z } from 'zod';
+import { requirePermission } from '../middleware/auth-rbac';
+import { getRequestSourceIp, parseZodOrReply, sendSafeDomainError } from '../middleware/route-helpers';
 import { withTenantTransaction } from '../middleware/tenant-context';
 import { AuditService } from '../services/audit-service';
 
-interface AnalyticsQuery {
-  startDate?: string;
-  endDate?: string;
-  deviceModel?: string;
-}
+const analyticsQuerySchema = z
+  .object({
+    startDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}/).max(40).optional(),
+    endDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}/).max(40).optional(),
+    deviceModel: z.string().trim().max(120).optional(),
+  })
+  .strict();
 
-interface GenerateReportBody {
-  reportType: 'INCIDENT_DOSSIER' | 'CAPA_CLOSURE_PACKAGE' | 'INTERNAL_AUDIT_PACK' | 'MANAGEMENT_REVIEW_SUMMARY' | 'INSPECTION_READINESS_PACKAGE';
-  title: string;
-  parameters?: Record<string, unknown>;
-}
+const generateReportSchema = z
+  .object({
+    reportType: z.enum([
+      'INCIDENT_DOSSIER',
+      'CAPA_CLOSURE_PACKAGE',
+      'INTERNAL_AUDIT_PACK',
+      'MANAGEMENT_REVIEW_SUMMARY',
+      'INSPECTION_READINESS_PACKAGE',
+    ]),
+    title: z.string().trim().min(2).max(200),
+    parameters: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 
 export async function analyticsRoutes(fastify: FastifyInstance): Promise<void> {
   // GET /api/v1/analytics/overview - Fetch comprehensive eQMS quality metrics
-  fastify.get('/overview', async (req: FastifyRequest<{ Querystring: AnalyticsQuery }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const { startDate, endDate } = req.query;
+  fastify.get(
+    '/overview',
+    { preHandler: requirePermission('analytics:read') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
+      const query = parseZodOrReply(analyticsQuerySchema, req.query ?? {}, reply);
+      if (!query) {
+        return;
+      }
+      const { startDate, endDate } = query;
 
     const data = await withTenantTransaction(orgId, async (client) => {
       // 1. Incident Metrics
@@ -151,92 +171,108 @@ export async function analyticsRoutes(fastify: FastifyInstance): Promise<void> {
       };
     });
 
-    return reply.status(200).send(data);
-  });
+      return reply.status(200).send(data);
+    }
+  );
 
   // GET /api/v1/analytics/reports - List sealed regulatory audit dossiers
-  fastify.get('/reports', async (req: FastifyRequest, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
+  fastify.get(
+    '/reports',
+    { preHandler: requirePermission('analytics:read') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
 
-    const reports = await withTenantTransaction(orgId, async (client) => {
-      const queryRes = await client.query(
-        `SELECT r.id, r.report_number, r.title, r.report_type, r.parameters_json,
-                r.status, r.created_at,
-                u.full_name as generated_by_name
-         FROM audit_reports r
-         LEFT JOIN users u ON r.organization_id = u.organization_id AND r.generated_by_id = u.id
-         WHERE r.organization_id = $1
-         ORDER BY r.created_at DESC;`,
-        [orgId]
-      );
-      return queryRes.rows;
-    });
-
-    return reply.status(200).send({ items: reports, total: reports.length });
-  });
-
-  // POST /api/v1/analytics/reports/generate - Generate & seal regulatory audit package
-  fastify.post('/reports/generate', async (req: FastifyRequest<{ Body: GenerateReportBody }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const body = req.body;
-    const correlationId = req.correlationId;
-
-    const result = await withTenantTransaction(orgId, async (client) => {
-      // 1. Fetch user
-      const userRes = await client.query('SELECT id, full_name FROM users WHERE organization_id = $1 LIMIT 1;', [orgId]);
-      const userId = userRes.rows[0]?.id;
-      if (!userId) throw new Error('NO_VALID_USER_IN_TENANT');
-
-      // 2. Count existing reports
-      const countRes = await client.query('SELECT count(*) FROM audit_reports WHERE organization_id = $1;', [orgId]);
-      const nextNum = parseInt(countRes.rows[0].count, 10) + 1;
-      const reportNum = `REP-${new Date().getFullYear()}-${nextNum.toString().padStart(4, '0')}`;
-
-      // 3. Compute deterministic cryptographic manifest
-      const manifestSeed = `${orgId}|${reportNum}|${body.reportType}|${Date.now()}`;
-      const sha256Manifest = crypto.createHash('sha256').update(manifestSeed).digest('hex');
-
-      const paramsJson = {
-        sha256Manifest,
-        generatedAt: new Date().toISOString(),
-        ...(body.parameters || {}),
-      };
-
-      // 4. Insert report
-      const insertSql = `
-        INSERT INTO audit_reports (
-          organization_id, report_number, report_type, title, generated_by_id, parameters_json, status, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, 'READY', CURRENT_TIMESTAMP)
-        RETURNING *;
-      `;
-      const reportRes = await client.query(insertSql, [
-        orgId,
-        reportNum,
-        body.reportType,
-        body.title || `Regulatory Quality Dossier (${body.reportType})`,
-        userId,
-        JSON.stringify(paramsJson),
-      ]);
-      const created = reportRes.rows[0];
-
-      // 5. Record audit event
-      await AuditService.recordAuditEvent(client, {
-        organizationId: orgId,
-        entityName: 'audit_reports',
-        entityId: created.id,
-        action: 'INSERT',
-        actorId: userId,
-        correlationId,
-        reasonForChange: `Generated sealed regulatory dossier ${reportNum}`,
-        afterState: { reportNumber: reportNum, sha256Manifest, status: 'READY' },
+      const reports = await withTenantTransaction(orgId, async (client) => {
+        const queryRes = await client.query(
+          `SELECT r.id, r.report_number, r.title, r.report_type, r.parameters_json,
+                  r.status, r.created_at,
+                  u.full_name as generated_by_name
+           FROM audit_reports r
+           LEFT JOIN users u ON r.organization_id = u.organization_id AND r.generated_by_id = u.id
+           WHERE r.organization_id = $1
+           ORDER BY r.created_at DESC;`,
+          [orgId]
+        );
+        return queryRes.rows;
       });
 
-      return {
-        ...created,
-        sha256_manifest: sha256Manifest,
-      };
-    });
+      return reply.status(200).send({ items: reports, total: reports.length });
+    }
+  );
 
-    return reply.status(201).send(result);
-  });
+  // POST /api/v1/analytics/reports/generate - Generate & seal regulatory audit package
+  fastify.post(
+    '/reports/generate',
+    { preHandler: requirePermission('analytics:generate') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
+      const userId = req.authContext!.actorId;
+      const body = parseZodOrReply(generateReportSchema, req.body, reply);
+      if (!body) {
+        return;
+      }
+      const correlationId = req.correlationId;
+      const ipAddress = getRequestSourceIp(req);
+
+      try {
+        const result = await withTenantTransaction(orgId, async (client) => {
+          const countRes = await client.query(
+            'SELECT count(*) FROM audit_reports WHERE organization_id = $1;',
+            [orgId]
+          );
+          const nextNum = parseInt(countRes.rows[0].count, 10) + 1;
+          const reportNum = `REP-${new Date().getFullYear()}-${nextNum.toString().padStart(4, '0')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+          const generatedAt = new Date().toISOString();
+          const manifestSeed = `${orgId}|${reportNum}|${body.reportType}|${generatedAt}|${crypto.randomUUID()}`;
+          const sha256Manifest = crypto.createHash('sha256').update(manifestSeed).digest('hex');
+
+          // System-controlled manifest fields applied AFTER user parameters to prevent overwrite
+          const paramsJson = {
+            ...(body.parameters || {}),
+            sha256Manifest,
+            generatedAt,
+          };
+
+          const insertSql = `
+            INSERT INTO audit_reports (
+              organization_id, report_number, report_type, title, generated_by_id, parameters_json, status, created_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, 'READY', CURRENT_TIMESTAMP)
+            RETURNING id, organization_id, report_number, report_type, title, generated_by_id,
+                      parameters_json, status, created_at;
+          `;
+          const reportRes = await client.query(insertSql, [
+            orgId,
+            reportNum,
+            body.reportType,
+            body.title,
+            userId,
+            JSON.stringify(paramsJson),
+          ]);
+          const created = reportRes.rows[0];
+
+          await AuditService.recordAuditEvent(client, {
+            organizationId: orgId,
+            entityName: 'audit_reports',
+            entityId: created.id,
+            action: 'INSERT',
+            actorId: userId,
+            correlationId,
+            reasonForChange: `Generated sealed regulatory dossier ${reportNum}`,
+            afterState: { reportNumber: reportNum, sha256Manifest, status: 'READY' },
+            ipAddress,
+          });
+
+          return {
+            ...created,
+            sha256_manifest: sha256Manifest,
+          };
+        });
+
+        return reply.status(201).send(result);
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err);
+      }
+    }
+  );
 }

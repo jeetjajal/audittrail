@@ -5,29 +5,31 @@
   "main": "dist/server.js",
   "scripts": {
     "build": "tsc",
+    "typecheck": "tsc --noEmit",
     "start": "node dist/server.js",
     "dev": "ts-node src/server.ts",
-    "test": "jest --runInBand --detectOpenHandles"
+    "test": "npm run test:unit",
+    "test:unit": "jest --runInBand --detectOpenHandles tests/canonical-hash.test.ts tests/capa-dag.test.ts tests/rls-isolation.test.ts tests/audit-concurrency.test.ts tests/auth-outbox.test.ts tests/fit-auth.test.ts tests/test-db-guard.test.ts tests/migration-012-static.test.ts tests/migration-014-static.test.ts tests/migration-015-static.test.ts tests/tenant-resolution.test.ts tests/security-hardening-rbac.test.ts tests/security-hardening-signatures.test.ts tests/security-hardening-storage.test.ts tests/security-hardening-phase2.test.ts",
+    "test:db": "ts-node scripts/run-db-tests.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
     "@aws-sdk/s3-request-presigner": "^3.1161.0",
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/cors": "^10.0.0",
+    "@fastify/rate-limit": "^10.0.0",
     "argon2": "^0.45.2",
     "dotenv": "^16.4.5",
-    "fastify": "^4.26.2",
+    "fastify": "^5.12.9",
     "jose": "^5.2.3",
     "pg": "^8.11.3",
-    "zod": "^3.22.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",
     "@types/node": "^20.11.30",
     "@types/pg": "^8.11.4",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
     "jest": "^29.7.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "ts-jest": "^29.1.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.4.3"

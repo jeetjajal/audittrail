@@ -106,4 +106,21 @@ SELECT sequence_number, previous_event_hash, event_hash, action
 FROM audit_events
 ORDER BY sequence_number ASC;
 
-COMMIT;
+ROLLBACK;
+
+\echo '----------------------------------------------------------------------'
+\echo 'TEST 8: FORCE RLS & MIGRATIONS 010-014 OBJECT VERIFICATION'
+\echo '----------------------------------------------------------------------'
+SELECT
+    count(*) AS total_public_tables,
+    count(*) FILTER (WHERE c.relrowsecurity) AS rls_enabled_tables,
+    count(*) FILTER (WHERE c.relforcerowsecurity) AS force_rls_tables
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind = 'r';
+
+SELECT
+    pg_catalog.to_regclass('public.email_outbox') IS NOT NULL AS has_011_outbox,
+    pg_catalog.to_regclass('public.signature_reauth_challenges') IS NOT NULL AS has_012_sig_challenges,
+    pg_catalog.to_regprocedure('public.fn_auth_lookup_organization_by_atlassian(text,text)') IS NOT NULL AS has_013_tenant_lookup,
+    pg_catalog.to_regclass('public.idx_sig_reauth_active_expiry') IS NOT NULL AS has_014_expiry_idx;

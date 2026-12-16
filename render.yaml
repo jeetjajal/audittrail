@@ -1,0 +1,62 @@
+services:
+  - type: web
+    name: audittrail-ai-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/ready
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ALLOW_INSECURE_DEV_HEADER_BYPASS
+        value: "false"
+      - key: S3_REGION
+        value: auto
+      - key: REQUIRE_DISTRIBUTED_RATE_LIMIT
+        value: "true"
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: AUTH_ARGON2_MEMORY_KIB
+        value: "19456"
+      - key: DATABASE_URL
+        sync: false
+      - key: RATE_LIMIT_REDIS_URL
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: AUTH_JWT_SECRET
+        sync: false
+      - key: AUTH_ALLOWED_ORIGINS
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: AUTH_OUTBOX_ENCRYPTION_KEY
+        sync: false
+      - key: AUTH_OUTBOX_ENCRYPTION_KEY_ID
+        sync: false
+      - key: CLAMAV_HOST
+        sync: false
+      - key: CLAMAV_PORT
+        value: "3310"
+      - key: MALWARE_VERDICT_HMAC_SECRET
+        sync: false
+      - key: FORGE_APP_ID
+        sync: false
+      - key: FORGE_APP_ARI
+        sync: false
+      - key: FORGE_JWKS_URL
+        value: https://forge.cdn.prod.atlassian-dev.net/.well-known/jwks.json

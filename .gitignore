@@ -19,6 +19,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+audittrail-db-test-log-*.txt
 
 # Test Coverage & Temp
 coverage/

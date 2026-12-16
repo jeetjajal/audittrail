@@ -227,6 +227,24 @@ export class AuthContextService {
         throw new AuthServiceError('USER_INACTIVE', 'User account is deactivated', 403);
       }
 
+      if (input.authMethod === 'EMAIL_PASSWORD' && input.sessionId) {
+        const sessionRes = await client.query<{ id: string }>(
+          `SELECT id
+           FROM refresh_sessions
+           WHERE organization_id = $1
+             AND id = $2
+             AND user_id = $3
+             AND revoked_at IS NULL
+             AND used_at IS NULL
+             AND expires_at > CURRENT_TIMESTAMP
+           LIMIT 1;`,
+          [input.organizationId, input.sessionId, input.actorId]
+        );
+        if (sessionRes.rows.length === 0) {
+          throw new AuthServiceError('INVALID_TOKEN', 'Session has been revoked or expired', 401);
+        }
+      }
+
       const rolesRes = await client.query<{ code: string }>(
         `SELECT DISTINCT r.code
          FROM user_roles ur

@@ -19,8 +19,17 @@ export interface ForgeContext {
   };
 }
 
+const ALLOWED_RESOLVER_CALLS = new Set(['getContext', 'getBackendBaseUrl', 'ping']);
+
 export async function run(event: any, context: any) {
-  const { payload } = event;
+  const callName = typeof event?.payload?.call === 'string' ? event.payload.call.trim() : 'ping';
+  if (!ALLOWED_RESOLVER_CALLS.has(callName)) {
+    return {
+      success: false,
+      error: 'UNSUPPORTED_RESOLVER_CALL',
+    };
+  }
+
   const forgeCtx: ForgeContext = {
     accountId: context?.accountId,
     cloudId: context?.cloudId,
@@ -28,23 +37,27 @@ export async function run(event: any, context: any) {
     extension: context?.extension,
   };
 
-  switch (payload?.call) {
+  switch (callName) {
     case 'getContext':
       return {
         context: forgeCtx,
         appVersion: '2.1.0',
-        environment: process.env.NODE_ENV || 'development',
       };
 
-    case 'getBackendBaseUrl':
+    case 'getBackendBaseUrl': {
+      const remoteUrl = process.env.REMOTE_BACKEND_URL;
+      if (!remoteUrl && process.env.NODE_ENV === 'production') {
+        throw new Error('REMOTE_BACKEND_URL must be configured in production');
+      }
       return {
-        baseUrl: process.env.REMOTE_BACKEND_URL || 'http://localhost:3000',
+        baseUrl: remoteUrl || 'https://audittrail-backend.onrender.com',
       };
+    }
 
     default:
       return {
         success: true,
-        handled: payload?.call || 'ping',
+        handled: 'ping',
         context: forgeCtx,
       };
   }

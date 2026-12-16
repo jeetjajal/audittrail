@@ -1,317 +1,415 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import crypto from 'crypto';
+import { z } from 'zod';
+import { createRemoteJWKSet } from 'jose';
+import { config } from '../config';
+import { requirePermission } from '../middleware/auth-rbac';
+import { FitJwksKeyResolver } from '../middleware/fit-verifier';
+import {
+  getRequestSourceIp,
+  getRequestUserAgent,
+  parseZodOrReply,
+  sendSafeDomainError,
+  validateUuidOrReply,
+} from '../middleware/route-helpers';
 import { withTenantTransaction } from '../middleware/tenant-context';
 import { AuditService } from '../services/audit-service';
+import { SIGNATURE_DOMAIN_ERRORS, SignatureService } from '../services/signature-service';
 
-interface CreateWorkflowBody {
-  entityType: 'INCIDENT' | 'INVESTIGATION' | 'CAPA';
-  entityId: string;
-  workflowType: 'CAPA_CLOSURE' | 'INVESTIGATION_SIGN_OFF' | 'NC_DISPOSITION' | 'EFFECTIVENESS_APPROVAL';
-  steps: Array<{
-    stepOrder: number;
-    stepName: string;
-    requiredRoleId?: string;
-  }>;
+const APPROVAL_JWKS = createRemoteJWKSet(new URL(config.forgeJwksUrl), {
+  cooldownDuration: 30000,
+  cacheMaxAge: 600000,
+});
+
+const createWorkflowSchema = z
+  .object({
+    entityType: z.enum(['INCIDENT', 'INVESTIGATION', 'CAPA']),
+    entityId: z.string().uuid(),
+    workflowType: z.enum([
+      'CAPA_CLOSURE',
+      'INVESTIGATION_SIGN_OFF',
+      'NC_DISPOSITION',
+      'EFFECTIVENESS_APPROVAL',
+    ]),
+    steps: z
+      .array(
+        z
+          .object({
+            stepOrder: z.number().int().min(1).max(20),
+            stepName: z.string().trim().min(2).max(150),
+            requiredRoleId: z.string().uuid(),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(10),
+  })
+  .strict();
+
+const approveStepSchema = z
+  .object({
+    meaningOfSignature: z.enum(['AUTHORED', 'REVIEWED', 'APPROVED', 'VERIFIED']),
+    reauthMechanism: z
+      .enum(['PASSWORD_STEP_UP', 'MFA_TOTP', 'FIDO2_PASSKEY', 'ATLASSIAN_REAUTH_JWT'])
+      .default('PASSWORD_STEP_UP'),
+    challengeId: z.string().uuid().optional(),
+    challengeToken: z.string().trim().min(16).max(512).optional(),
+    password: z.string().min(1).max(1024).optional(),
+    reauthProofToken: z.string().trim().min(16).max(4096).optional(),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+const rejectStepSchema = z
+  .object({
+    rejectionReason: z.string().trim().min(5).max(1000),
+  })
+  .strict();
+
+const APPROVAL_DOMAIN_ERRORS = {
+  ...SIGNATURE_DOMAIN_ERRORS,
+  WORKFLOW_NOT_FOUND: {
+    status: 404,
+    code: 'WORKFLOW_NOT_FOUND',
+    message: 'Approval workflow not found',
+  },
+  ROLE_NOT_FOUND: {
+    status: 400,
+    code: 'INVALID_INPUT',
+    message: 'One or more requiredRoleId values do not exist in organization',
+  },
+  INVALID_STEP_ORDER: {
+    status: 400,
+    code: 'INVALID_INPUT',
+    message: 'Workflow steps must have sequential unique stepOrder values starting from 1',
+  },
+};
+
+export interface ApprovalRoutesOptions {
+  fitJwksResolver?: FitJwksKeyResolver;
 }
 
-interface ApproveStepBody {
-  meaningOfSignature: 'AUTHORED' | 'REVIEWED' | 'APPROVED' | 'VERIFIED';
-  reauthMechanism?: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT';
-  reauthProofToken?: string;
-  notes?: string;
-}
+export async function approvalRoutes(
+  fastify: FastifyInstance,
+  options: ApprovalRoutesOptions = {}
+): Promise<void> {
+  const jwksResolver = options.fitJwksResolver ?? APPROVAL_JWKS;
 
-interface RejectStepBody {
-  rejectionReason: string;
-}
-
-export async function approvalRoutes(fastify: FastifyInstance): Promise<void> {
   // POST /api/v1/approvals - Create multi-stage approval workflow
-  fastify.post('/', async (req: FastifyRequest<{ Body: CreateWorkflowBody }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const body = req.body;
-    const correlationId = req.correlationId;
-
-    const result = await withTenantTransaction(orgId, async (client) => {
-      // 1. Insert workflow
-      const wfSql = `
-        INSERT INTO approval_workflows (
-          organization_id, entity_type, entity_id, workflow_type, current_step, status
-        ) VALUES ($1, $2, $3, $4, 1, 'IN_PROGRESS')
-        RETURNING *;
-      `;
-      const wfRes = await client.query(wfSql, [orgId, body.entityType, body.entityId, body.workflowType]);
-      const workflow = wfRes.rows[0];
-
-      // 2. Fetch fallback role if role not specified
-      const roleRes = await client.query(
-        'SELECT id FROM roles WHERE organization_id = $1 LIMIT 1;',
-        [orgId]
-      );
-      const defaultRoleId = roleRes.rows[0]?.id;
-
-      // 3. Insert steps
-      const createdSteps = [];
-      for (const step of body.steps) {
-        const stepSql = `
-          INSERT INTO approval_steps (
-            organization_id, workflow_id, step_order, step_name, required_role_id, status
-          ) VALUES ($1, $2, $3, $4, $5, 'PENDING')
-          RETURNING *;
-        `;
-        const stepRes = await client.query(stepSql, [
-          orgId,
-          workflow.id,
-          step.stepOrder,
-          step.stepName,
-          step.requiredRoleId || defaultRoleId,
-        ]);
-        createdSteps.push(stepRes.rows[0]);
+  fastify.post(
+    '/',
+    { preHandler: requirePermission('approval:manage') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
+      const actorId = req.authContext!.actorId;
+      const body = parseZodOrReply(createWorkflowSchema, req.body, reply);
+      if (!body) {
+        return;
       }
 
-      // 4. Audit event
-      await AuditService.recordAuditEvent(client, {
-        organizationId: orgId,
-        entityName: 'approval_workflows',
-        entityId: workflow.id,
-        action: 'INSERT',
-        correlationId,
-        reasonForChange: `Initiated approval workflow for ${body.entityType} (${body.workflowType})`,
-        afterState: { workflowId: workflow.id, totalSteps: createdSteps.length },
-      });
+      const sortedSteps = [...body.steps].sort((a, b) => a.stepOrder - b.stepOrder);
+      const validOrders = sortedSteps.every((step, idx) => step.stepOrder === idx + 1);
+      if (!validOrders) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: 'INVALID_INPUT',
+          message: 'Workflow steps must have sequential unique stepOrder values starting from 1',
+        });
+      }
 
-      return { ...workflow, steps: createdSteps };
-    });
+      const correlationId = req.correlationId;
+      const ipAddress = getRequestSourceIp(req);
 
-    reply.status(201).send(result);
-  });
+      try {
+        const result = await withTenantTransaction(orgId, async (client) => {
+          // Verify target entity actually exists in tenant
+          const entityTable =
+            body.entityType === 'CAPA'
+              ? 'capas'
+              : body.entityType === 'INCIDENT'
+              ? 'incidents'
+              : 'investigations';
+          const targetRes = await client.query(
+            `SELECT id FROM ${entityTable} WHERE organization_id = $1 AND id = $2;`,
+            [orgId, body.entityId]
+          );
+          if (targetRes.rows.length === 0) {
+            throw new Error('TARGET_ENTITY_NOT_FOUND');
+          }
+
+          // Validate every requiredRoleId belongs to this organization
+          for (const step of sortedSteps) {
+            const roleCheck = await client.query(
+              'SELECT id FROM roles WHERE organization_id = $1 AND id = $2;',
+              [orgId, step.requiredRoleId]
+            );
+            if (roleCheck.rows.length === 0) {
+              throw new Error('ROLE_NOT_FOUND');
+            }
+          }
+
+          const wfSql = `
+            INSERT INTO approval_workflows (
+              organization_id, entity_type, entity_id, workflow_type, current_step, status
+            ) VALUES ($1, $2, $3, $4, 1, 'IN_PROGRESS')
+            RETURNING id, organization_id, entity_type, entity_id, workflow_type, current_step, status, created_at;
+          `;
+          const wfRes = await client.query(wfSql, [
+            orgId,
+            body.entityType,
+            body.entityId,
+            body.workflowType,
+          ]);
+          const workflow = wfRes.rows[0];
+
+          const createdSteps = [];
+          for (const step of sortedSteps) {
+            const stepSql = `
+              INSERT INTO approval_steps (
+                organization_id, workflow_id, step_order, step_name, required_role_id, status
+              ) VALUES ($1, $2, $3, $4, $5, 'PENDING')
+              RETURNING id, organization_id, workflow_id, step_order, step_name, required_role_id, status;
+            `;
+            const stepRes = await client.query(stepSql, [
+              orgId,
+              workflow.id,
+              step.stepOrder,
+              step.stepName,
+              step.requiredRoleId,
+            ]);
+            createdSteps.push(stepRes.rows[0]);
+          }
+
+          await AuditService.recordAuditEvent(client, {
+            organizationId: orgId,
+            entityName: 'approval_workflows',
+            entityId: workflow.id,
+            action: 'INSERT',
+            actorId,
+            correlationId,
+            reasonForChange: `Initiated approval workflow for ${body.entityType} (${body.workflowType})`,
+            afterState: { workflowId: workflow.id, totalSteps: createdSteps.length },
+            ipAddress,
+          });
+
+          return { ...workflow, steps: createdSteps };
+        });
+
+        return reply.status(201).send(result);
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, APPROVAL_DOMAIN_ERRORS);
+      }
+    }
+  );
 
   // GET /api/v1/approvals/pending - List pending approval steps across tenant
-  fastify.get('/pending', async (req: FastifyRequest, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
+  fastify.get(
+    '/pending',
+    { preHandler: requirePermission('approval:read') },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const orgId = req.tenantOrganizationId!;
 
-    const res = await withTenantTransaction(orgId, async (client) => {
-      const queryRes = await client.query(
-        `SELECT s.id as step_id, s.step_order, s.step_name, s.status as step_status,
-                w.id as workflow_id, w.entity_type, w.entity_id, w.workflow_type,
-                w.created_at as workflow_created_at,
-                r.name as required_role_name
-         FROM approval_steps s
-         JOIN approval_workflows w ON s.organization_id = w.organization_id AND s.workflow_id = w.id
-         JOIN roles r ON s.organization_id = r.organization_id AND s.required_role_id = r.id
-         WHERE s.organization_id = $1 AND s.status = 'PENDING' AND w.status = 'IN_PROGRESS'
-         ORDER BY s.step_order ASC, w.created_at ASC;`,
-        [orgId]
-      );
-      return { items: queryRes.rows, total: queryRes.rowCount };
-    });
-
-    reply.send(res);
-  });
-
-  // POST /api/v1/approvals/:id/approve - Execute 21 CFR Part 11 e-signature approval
-  fastify.post('/:id/approve', async (req: FastifyRequest<{
-    Params: { id: string };
-    Body: ApproveStepBody;
-  }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const stepId = req.params.id;
-    const body = req.body;
-    const correlationId = req.correlationId;
-    const ipAddress = req.ip || '127.0.0.1';
-    const userAgent = req.headers['user-agent'] || 'Atlassian-Forge-Remote';
-
-    const result = await withTenantTransaction(orgId, async (client) => {
-      // 1. Fetch step and workflow
-      const stepRes = await client.query(
-        `SELECT s.*, w.entity_type, w.entity_id, w.workflow_type, w.current_step
-         FROM approval_steps s
-         JOIN approval_workflows w ON s.organization_id = w.organization_id AND s.workflow_id = w.id
-         WHERE s.organization_id = $1 AND s.id = $2;`,
-        [orgId, stepId]
-      );
-      if (stepRes.rows.length === 0) {
-        throw new Error('APPROVAL_STEP_NOT_FOUND');
-      }
-      const step = stepRes.rows[0];
-
-      if (step.status === 'COMPLETED') {
-        throw new Error('STEP_ALREADY_COMPLETED');
-      }
-
-      // 2. Fetch authenticated signer
-      const userRes = await client.query(
-        'SELECT id, full_name, job_title FROM users WHERE organization_id = $1 LIMIT 1;',
-        [orgId]
-      );
-      const signer = userRes.rows[0];
-      if (!signer) throw new Error('SIGNER_NOT_FOUND');
-
-      // 3. Compute 21 CFR Part 11 cryptographic manifests
-      const recordDigest = crypto.createHash('sha256')
-        .update(`${step.entity_type}:${step.entity_id}:${step.workflow_type}:${step.id}`)
-        .digest('hex');
-      const timestamp = new Date().toISOString();
-      const manifestPayload = `${signer.id}|${timestamp}|${recordDigest}|${body.meaningOfSignature}|${ipAddress}`;
-      const signatureManifestHash = crypto.createHash('sha256').update(manifestPayload).digest('hex');
-
-      // 4. Insert electronic signature record
-      const sigSql = `
-        INSERT INTO electronic_signatures (
-          organization_id, approval_step_id, signer_id, signer_name_snapshot,
-          signer_title_snapshot, meaning_of_signature, reauth_mechanism,
-          ip_address, user_agent, record_digest_sha256, signature_manifest_hash
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-        RETURNING *;
-      `;
-      const sigRes = await client.query(sigSql, [
-        orgId,
-        stepId,
-        signer.id,
-        signer.full_name,
-        signer.job_title || 'Quality Compliance Lead',
-        body.meaningOfSignature,
-        body.reauthMechanism || 'ATLASSIAN_REAUTH_JWT',
-        ipAddress,
-        userAgent,
-        recordDigest,
-        signatureManifestHash,
-      ]);
-      const signature = sigRes.rows[0];
-
-      // 5. Update step status to COMPLETED
-      await client.query(
-        "UPDATE approval_steps SET status = 'COMPLETED' WHERE organization_id = $1 AND id = $2;",
-        [orgId, stepId]
-      );
-
-      // 6. Check if more steps exist in workflow
-      const remainingStepsRes = await client.query(
-        "SELECT count(*) as pending_count FROM approval_steps WHERE organization_id = $1 AND workflow_id = $2 AND status = 'PENDING';",
-        [orgId, step.workflow_id]
-      );
-      const remainingCount = parseInt(remainingStepsRes.rows[0].pending_count, 10);
-
-      let workflowUpdatedStatus = 'IN_PROGRESS';
-      if (remainingCount === 0) {
-        workflowUpdatedStatus = 'APPROVED';
-        await client.query(
-          "UPDATE approval_workflows SET status = 'APPROVED' WHERE organization_id = $1 AND id = $2;",
-          [orgId, step.workflow_id]
+      const res = await withTenantTransaction(orgId, async (client) => {
+        const queryRes = await client.query(
+          `SELECT s.id as step_id, s.step_order, s.step_name, s.status as step_status,
+                  w.id as workflow_id, w.entity_type, w.entity_id, w.workflow_type,
+                  w.created_at as workflow_created_at,
+                  r.name as required_role_name
+           FROM approval_steps s
+           JOIN approval_workflows w ON s.organization_id = w.organization_id AND s.workflow_id = w.id
+           JOIN roles r ON s.organization_id = r.organization_id AND s.required_role_id = r.id
+           WHERE s.organization_id = $1 AND s.status = 'PENDING' AND w.status = 'IN_PROGRESS'
+           ORDER BY s.step_order ASC, w.created_at ASC;`,
+          [orgId]
         );
-      } else {
-        await client.query(
-          'UPDATE approval_workflows SET current_step = current_step + 1 WHERE organization_id = $1 AND id = $2;',
-          [orgId, step.workflow_id]
-        );
-      }
-
-      // 7. Record audit event
-      await AuditService.recordAuditEvent(client, {
-        organizationId: orgId,
-        entityName: 'electronic_signatures',
-        entityId: signature.id,
-        action: 'APPROVE',
-        actorId: signer.id,
-        correlationId,
-        reasonForChange: `Executed 21 CFR Part 11 e-signature (${body.meaningOfSignature}) by ${signer.full_name}`,
-        afterState: { stepId, meaning: body.meaningOfSignature, workflowStatus: workflowUpdatedStatus },
+        return { items: queryRes.rows, total: queryRes.rowCount };
       });
 
-      return {
-        signatureId: signature.id,
-        signerName: signer.full_name,
-        meaning: body.meaningOfSignature,
-        signedAt: signature.signed_at,
-        manifestHash: signatureManifestHash,
-        stepStatus: 'COMPLETED',
-        workflowStatus: workflowUpdatedStatus,
-      };
-    });
+      return reply.send(res);
+    }
+  );
 
-    reply.send(result);
-  });
+  // POST /api/v1/approvals/:id/approve - Execute 21 CFR Part 11 e-signature approval via SignatureService
+  fastify.post<{ Params: { id: string } }>(
+    '/:id/approve',
+    { preHandler: requirePermission('signature:execute') },
+    async (req, reply) => {
+      const orgId = req.tenantOrganizationId!;
+      const stepId = req.params.id;
+      if (!validateUuidOrReply(stepId, 'stepId', reply)) {
+        return;
+      }
 
-  // POST /api/v1/approvals/:id/reject - Reject approval step
-  fastify.post('/:id/reject', async (req: FastifyRequest<{
-    Params: { id: string };
-    Body: RejectStepBody;
-  }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const stepId = req.params.id;
-    const { rejectionReason } = req.body;
-    const correlationId = req.correlationId;
+      const body = parseZodOrReply(approveStepSchema, req.body, reply);
+      if (!body) {
+        return;
+      }
 
-    const result = await withTenantTransaction(orgId, async (client) => {
-      // 1. Fetch step
-      const stepRes = await client.query(
-        'SELECT workflow_id, step_name FROM approval_steps WHERE organization_id = $1 AND id = $2;',
-        [orgId, stepId]
-      );
-      if (stepRes.rows.length === 0) throw new Error('APPROVAL_STEP_NOT_FOUND');
-      const step = stepRes.rows[0];
+      try {
+        const result = await SignatureService.executeApprovalSignature({
+          organizationId: orgId,
+          authContext: req.authContext!,
+          approvalStepId: stepId,
+          meaningOfSignature: body.meaningOfSignature,
+          reauthMechanism: body.reauthMechanism,
+          challengeId: body.challengeId,
+          challengeToken: body.challengeToken,
+          password: body.password,
+          reauthProofToken: body.reauthProofToken,
+          ipAddress: getRequestSourceIp(req),
+          userAgent: getRequestUserAgent(req),
+          correlationId: req.correlationId,
+          notes: body.notes,
+          fitJwksResolver: jwksResolver,
+          logger: req.log,
+        });
 
-      // 2. Reject step and workflow
-      await client.query(
-        "UPDATE approval_steps SET status = 'REJECTED' WHERE organization_id = $1 AND id = $2;",
-        [orgId, stepId]
-      );
-      await client.query(
-        "UPDATE approval_workflows SET status = 'REJECTED' WHERE organization_id = $1 AND id = $2;",
-        [orgId, step.workflow_id]
-      );
+        return reply.status(200).send({
+          signatureId: result.signatureId,
+          signerName: result.signerName,
+          meaning: result.meaning,
+          signedAt: result.signedAt,
+          manifestHash: result.signatureManifestHash,
+          recordDigestSha256: result.recordDigestSha256,
+          reauthChallengeId: result.reauthChallengeId,
+          stepStatus: result.stepStatus,
+          workflowStatus: result.workflowStatus,
+        });
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, APPROVAL_DOMAIN_ERRORS);
+      }
+    }
+  );
 
-      // 3. Record audit event
-      await AuditService.recordAuditEvent(client, {
-        organizationId: orgId,
-        entityName: 'approval_steps',
-        entityId: stepId,
-        action: 'REJECT',
-        correlationId,
-        reasonForChange: `Rejected step "${step.step_name}": ${rejectionReason}`,
-        afterState: { stepStatus: 'REJECTED', workflowStatus: 'REJECTED', rejectionReason },
-      });
+  // POST /api/v1/approvals/:id/reject - Reject approval step with authorization, SoD & real actorId
+  fastify.post<{ Params: { id: string } }>(
+    '/:id/reject',
+    { preHandler: requirePermission('approval:reject') },
+    async (req, reply) => {
+      const orgId = req.tenantOrganizationId!;
+      const actorId = req.authContext!.actorId;
+      const stepId = req.params.id;
+      if (!validateUuidOrReply(stepId, 'stepId', reply)) {
+        return;
+      }
 
-      return { stepId, status: 'REJECTED', rejectionReason };
-    });
+      const body = parseZodOrReply(rejectStepSchema, req.body, reply);
+      if (!body) {
+        return;
+      }
 
-    reply.send(result);
-  });
+      const correlationId = req.correlationId;
+      const ipAddress = getRequestSourceIp(req);
+
+      try {
+        const result = await withTenantTransaction(orgId, async (client) => {
+          const stepRes = await client.query(
+            `SELECT s.id, s.workflow_id, s.step_order, s.step_name, s.status AS step_status,
+                    s.required_role_id, w.current_step, w.status AS workflow_status
+             FROM approval_steps s
+             JOIN approval_workflows w
+               ON s.organization_id = w.organization_id AND s.workflow_id = w.id
+             WHERE s.organization_id = $1 AND s.id = $2
+             FOR UPDATE OF s, w;`,
+            [orgId, stepId]
+          );
+          if (stepRes.rows.length === 0) throw new Error('APPROVAL_STEP_NOT_FOUND');
+          const step = stepRes.rows[0];
+
+          if (step.workflow_status !== 'IN_PROGRESS') throw new Error('WORKFLOW_NOT_IN_PROGRESS');
+          if (step.step_status !== 'PENDING') throw new Error('APPROVAL_STEP_NOT_PENDING');
+          if (Number(step.step_order) !== Number(step.current_step)) {
+            throw new Error('APPROVAL_STEP_OUT_OF_SEQUENCE');
+          }
+
+          const roleCheck = await client.query(
+            `SELECT 1 FROM user_roles
+             WHERE organization_id = $1 AND user_id = $2 AND role_id = $3 LIMIT 1;`,
+            [orgId, actorId, step.required_role_id]
+          );
+          if (roleCheck.rows.length === 0) {
+            throw new Error('SIGNER_NOT_AUTHORIZED_FOR_STEP_ROLE');
+          }
+
+          await client.query(
+            "UPDATE approval_steps SET status = 'REJECTED' WHERE organization_id = $1 AND id = $2;",
+            [orgId, stepId]
+          );
+          await client.query(
+            "UPDATE approval_workflows SET status = 'REJECTED' WHERE organization_id = $1 AND id = $2;",
+            [orgId, step.workflow_id]
+          );
+
+          await AuditService.recordAuditEvent(client, {
+            organizationId: orgId,
+            entityName: 'approval_steps',
+            entityId: stepId,
+            action: 'REJECT',
+            actorId,
+            correlationId,
+            reasonForChange: `Rejected step "${step.step_name}": ${body.rejectionReason}`,
+            afterState: {
+              stepStatus: 'REJECTED',
+              workflowStatus: 'REJECTED',
+              rejectionReason: body.rejectionReason,
+            },
+            ipAddress,
+          });
+
+          return { stepId, status: 'REJECTED', rejectionReason: body.rejectionReason };
+        });
+
+        return reply.send(result);
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, APPROVAL_DOMAIN_ERRORS);
+      }
+    }
+  );
 
   // GET /api/v1/approvals/:id - Get workflow details and step progression
-  fastify.get('/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-    const orgId = req.tenantOrganizationId!;
-    const workflowId = req.params.id;
+  fastify.get<{ Params: { id: string } }>(
+    '/:id',
+    { preHandler: requirePermission('approval:read') },
+    async (req, reply) => {
+      const orgId = req.tenantOrganizationId!;
+      const workflowId = req.params.id;
+      if (!validateUuidOrReply(workflowId, 'workflowId', reply)) {
+        return;
+      }
 
-    const result = await withTenantTransaction(orgId, async (client) => {
-      const wfRes = await client.query(
-        `SELECT id, entity_type, entity_id, workflow_type, current_step, status, created_at
-         FROM approval_workflows
-         WHERE organization_id = $1 AND id = $2;`,
-        [orgId, workflowId]
-      );
-      if (wfRes.rows.length === 0) throw new Error('WORKFLOW_NOT_FOUND');
-      const workflow = wfRes.rows[0];
+      try {
+        const result = await withTenantTransaction(orgId, async (client) => {
+          const wfRes = await client.query(
+            `SELECT id, entity_type, entity_id, workflow_type, current_step, status, created_at
+             FROM approval_workflows
+             WHERE organization_id = $1 AND id = $2;`,
+            [orgId, workflowId]
+          );
+          if (wfRes.rows.length === 0) throw new Error('WORKFLOW_NOT_FOUND');
+          const workflow = wfRes.rows[0];
 
-      const stepsRes = await client.query(
-        `SELECT s.id, s.step_order, s.step_name, s.status, s.required_role_id,
-                r.name as required_role_name,
-                sig.id as signature_id, sig.signer_name_snapshot, sig.meaning_of_signature,
-                sig.signed_at, sig.signature_manifest_hash
-         FROM approval_steps s
-         JOIN roles r ON s.organization_id = r.organization_id AND s.required_role_id = r.id
-         LEFT JOIN electronic_signatures sig ON s.organization_id = sig.organization_id AND s.id = sig.approval_step_id
-         WHERE s.organization_id = $1 AND s.workflow_id = $2
-         ORDER BY s.step_order ASC;`,
-        [orgId, workflowId]
-      );
+          const stepsRes = await client.query(
+            `SELECT s.id, s.step_order, s.step_name, s.status, s.required_role_id,
+                    r.name as required_role_name,
+                    sig.id as signature_id, sig.signer_name_snapshot, sig.meaning_of_signature,
+                    sig.signed_at, sig.signature_manifest_hash
+             FROM approval_steps s
+             JOIN roles r ON s.organization_id = r.organization_id AND s.required_role_id = r.id
+             LEFT JOIN electronic_signatures sig ON s.organization_id = sig.organization_id AND s.id = sig.approval_step_id
+             WHERE s.organization_id = $1 AND s.workflow_id = $2
+             ORDER BY s.step_order ASC;`,
+            [orgId, workflowId]
+          );
 
-      return {
-        ...workflow,
-        steps: stepsRes.rows,
-      };
-    });
+          return {
+            ...workflow,
+            steps: stepsRes.rows,
+          };
+        });
 
-    reply.send(result);
-  });
+        return reply.send(result);
+      } catch (err) {
+        return sendSafeDomainError(req, reply, err, APPROVAL_DOMAIN_ERRORS);
+      }
+    }
+  );
 }

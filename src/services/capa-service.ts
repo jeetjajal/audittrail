@@ -12,6 +12,11 @@ export interface CreateCapaActionInput {
   dependsOnActionIds?: string[];
 }
 
+export interface ValidateCapaClosureOptions {
+  closerId?: string;
+  enforceSod?: boolean;
+}
+
 export class CapaService {
   /**
    * Adds an action to a CAPA and enforces DAG dependency validity (no cycles)
@@ -69,9 +74,36 @@ export class CapaService {
 
   /**
    * Validates whether a CAPA can be advanced to CLOSED
-   * All actions must be VERIFIED, and effectiveness review must be verified TRUE.
+   * All actions must be VERIFIED, effectiveness review must be verified TRUE,
+   * and an approved CAPA closure approval workflow with Separation of Duties must exist.
    */
-  public static async validateCapaClosure(client: PoolClient, organizationId: string, capaId: string): Promise<void> {
+  public static async validateCapaClosure(
+    client: PoolClient,
+    organizationId: string,
+    capaId: string,
+    options: ValidateCapaClosureOptions = {}
+  ): Promise<void> {
+    const capaRes = await client.query<{ id: string; owner_id: string; status: string }>(
+      `SELECT id, owner_id, status FROM capas
+       WHERE organization_id = $1 AND id = $2
+       FOR UPDATE;`,
+      [organizationId, capaId]
+    );
+    const capa = capaRes.rows[0];
+    if (!capa && (options.enforceSod || options.closerId)) {
+      throw new Error('CAPA_NOT_FOUND');
+    }
+    if (capa) {
+      if (capa.status === 'CLOSED') {
+        throw new Error('CAPA_ALREADY_CLOSED');
+      }
+      if (options.enforceSod && options.closerId && capa.owner_id === options.closerId) {
+        throw new Error(
+          'CAPA_CLOSURE_PREVENTED: Separation of duties prevents CAPA owner from closing their own CAPA'
+        );
+      }
+    }
+
     // Check pending/unverified actions
     const pendingActions = await client.query(
       `SELECT id, action_number, status FROM capa_actions
@@ -86,7 +118,7 @@ export class CapaService {
 
     // Check effectiveness review
     const effReview = await client.query(
-      `SELECT is_effective, evaluated_at FROM capa_effectiveness_reviews
+      `SELECT is_effective, evaluated_at, evaluator_id FROM capa_effectiveness_reviews
        WHERE organization_id = $1 AND capa_id = $2
        ORDER BY scheduled_date DESC LIMIT 1;`,
       [organizationId, capaId]
@@ -98,6 +130,24 @@ export class CapaService {
 
     if (effReview.rows[0].is_effective !== true) {
       throw new Error('CAPA_CLOSURE_PREVENTED: Effectiveness review determined CAPA was ineffective. CAPA must be reopened.');
+    }
+
+    // Verify completed/approved approval workflow exists when CAPA row is present
+    if (capa) {
+      const approvedWfRes = await client.query<{ id: string }>(
+        `SELECT w.id
+         FROM approval_workflows w
+         WHERE w.organization_id = $1
+           AND w.entity_type = 'CAPA'
+           AND w.entity_id = $2
+           AND w.status = 'APPROVED'
+         ORDER BY w.created_at DESC
+         LIMIT 1;`,
+        [organizationId, capaId]
+      );
+      if (approvedWfRes.rows.length === 0) {
+        throw new Error('CAPA_CLOSURE_PREVENTED: Approved electronic signature workflow is required before CAPA closure');
+      }
     }
   }
 }
