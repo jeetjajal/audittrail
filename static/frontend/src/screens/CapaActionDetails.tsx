@@ -537,7 +537,7 @@ export const CapaActionDetails: React.FC<CapaActionDetailsProps> = ({ capaId, on
       {/* Add Action Modal */}
       <Modal isOpen={isAddActionOpen} title="Add CAPA Action Task" onClose={() => setIsAddActionOpen(false)} width="520px">
         <form onSubmit={handleAddAction} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: '10px' }}>
+          <div className="at-grid-label-input">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Task #</label>
               <input
@@ -576,7 +576,7 @@ export const CapaActionDetails: React.FC<CapaActionDetailsProps> = ({ capaId, on
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Assignee *</label>
               <select
@@ -646,7 +646,7 @@ export const CapaActionDetails: React.FC<CapaActionDetailsProps> = ({ capaId, on
               onChange={(e) => setEffForm({ ...effForm, acceptanceCriteria: e.target.value })}
             />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Measurement Period (Days)</label>
               <input

@@ -152,8 +152,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             background: 'rgba(255,255,255,0.07)',
             color: COLORS.sidebarText,
             borderRadius: '6px',
-            width: '30px',
-            height: '30px',
+            width: isMobileDrawer ? '40px' : '30px',
+            height: isMobileDrawer ? '40px' : '30px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -190,6 +190,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     key={item.id}
                     type="button"
                     disabled={item.disabled}
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => {
                       if (!item.disabled) {
                         onSelectScreen(item.id);
@@ -203,7 +204,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       justifyContent: collapsed ? 'center' : 'space-between',
                       gap: '10px',
                       width: '100%',
-                      padding: collapsed ? '10px 0' : '9px 12px',
+                      minHeight: isMobileDrawer ? '44px' : undefined,
+                      padding: collapsed ? '10px 0' : isMobileDrawer ? '10px 12px' : '9px 12px',
                       borderRadius: '7px',
                       border: 'none',
                       backgroundColor: active ? COLORS.sidebarActive : 'transparent',

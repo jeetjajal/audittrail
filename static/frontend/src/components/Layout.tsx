@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
 import { COLORS, GlobalDesignStyles } from '../styles/theme';
 import { AppSidebar } from './AppSidebar';
@@ -29,9 +29,20 @@ export const Layout: React.FC<LayoutProps> = ({
   selectedCapaId,
   children,
 }) => {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 1024 && window.innerWidth > 768 : false
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { pendingApprovals, isDemoMode, toggleDemoMode } = useAppContext();
+  const { pendingApprovals, isDemoMode } = useAppContext();
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen]);
 
   const bottomTabs: Array<{ id: ScreenId | 'more'; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'dashboard', label: 'Home', icon: <IconDashboard size={18} /> },
@@ -97,41 +108,6 @@ export const Layout: React.FC<LayoutProps> = ({
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
         <TopNavbar onNavigate={onSelectScreen} onOpenMobileMenu={() => setMobileMenuOpen(true)} />
-        {isDemoMode && (
-          <div
-            style={{
-              backgroundColor: '#EEF2FF',
-              borderBottom: '1px solid #C7D2FE',
-              color: '#3730A3',
-              padding: '6px 16px',
-              fontSize: '12px',
-              fontWeight: 600,
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '8px',
-              flexWrap: 'wrap',
-            }}
-          >
-            <span>DEMO MODE • Temporary Sample Data (Not persisted to production PostgreSQL)</span>
-            <button
-              type="button"
-              onClick={() => toggleDemoMode(false)}
-              style={{
-                border: '1px solid #A5B4FC',
-                background: '#FFFFFF',
-                color: '#3730A3',
-                borderRadius: '5px',
-                padding: '2px 8px',
-                fontSize: '11px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Exit Demo
-            </button>
-          </div>
-        )}
         <main className="at-main-scroll">
           <div key={isDemoMode ? 'demo' : 'live'} style={{ maxWidth: '1440px', margin: '0 auto', width: '100%' }}>
             {children}
@@ -147,6 +123,8 @@ export const Layout: React.FC<LayoutProps> = ({
             <button
               key={tab.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
+              aria-expanded={tab.id === 'more' ? mobileMenuOpen : undefined}
               onClick={() => {
                 if (tab.id === 'more') {
                   setMobileMenuOpen((prev) => !prev);
@@ -157,6 +135,7 @@ export const Layout: React.FC<LayoutProps> = ({
               }}
               style={{
                 flex: 1,
+                minHeight: '44px',
                 border: 'none',
                 background: 'transparent',
                 display: 'flex',

@@ -458,7 +458,7 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
           <LoadingState message="Verifying document metadata and integrity..." />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px', padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
+            <div className="at-grid-2" style={{ padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
               <div>
                 <div style={TYPOGRAPHY.metadata}>Document Name</div>
                 <div style={{ fontWeight: 600 }}>{selectedDoc.active_file_name || selectedDoc.title}</div>
@@ -588,7 +588,7 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
             )}
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Document Title *</label>
               <input
@@ -615,7 +615,7 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Attach to Entity (Optional)</label>
               <select

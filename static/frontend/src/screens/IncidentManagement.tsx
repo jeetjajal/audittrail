@@ -533,12 +533,11 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
                       {selectedIncident.devices!.map((dev) => (
                         <div
                           key={dev.id}
+                          className="at-grid-2"
                           style={{
                             padding: '10px 12px',
                             borderRadius: '8px',
                             border: `1px solid ${COLORS.border}`,
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                             gap: '8px',
                             fontSize: '12.5px',
                           }}
@@ -713,7 +712,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
                     {selectedIncident.is_mdr_reportable ? 'MDR REPORTABLE (30-Day / 5-Day Clock Applicable)' : 'Not Marked MDR Reportable'}
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                <div className="at-grid-2">
                   <div className="at-card" style={{ padding: '12px' }}>
                     <div style={TYPOGRAPHY.metadata}>Patient Impact Level</div>
                     <div style={{ fontWeight: 600, marginTop: '4px' }}>{selectedIncident.patient_impact_level?.replace(/_/g, ' ')}</div>
@@ -860,7 +859,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>Severity *</label>
               <select

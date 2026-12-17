@@ -204,7 +204,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({ onNavigate }) =>
       >
         {workflowDetails && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px', padding: '12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted }}>
+            <div className="at-grid-2" style={{ padding: '12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted }}>
               <div>
                 <div style={TYPOGRAPHY.metadata}>Workflow Type</div>
                 <div style={{ fontWeight: 600 }}>{workflowDetails.workflow_type}</div>

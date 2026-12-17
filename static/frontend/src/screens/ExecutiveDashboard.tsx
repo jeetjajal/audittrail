@@ -230,7 +230,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
                     Monthly incident intake, critical spikes & lifecycle status distribution
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '12px', fontSize: '11.5px', color: COLORS.textSecondary }}>
+                <div style={{ display: 'flex', gap: '12px', fontSize: '11.5px', color: COLORS.textSecondary, flexWrap: 'wrap' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                     <span style={{ width: '9px', height: '9px', borderRadius: '2px', backgroundColor: COLORS.primary }} />
                     Total / Open
@@ -249,10 +249,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
               {/* Status Distribution Bar */}
               {analytics && (
                 <div
+                  className="at-grid-3"
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                    gap: '10px',
                     marginBottom: '18px',
                     padding: '12px',
                     borderRadius: '8px',
@@ -287,7 +285,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
                   description="Adjust the date filter or log quality incidents to populate monthly trend telemetry."
                 />
               ) : (
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', height: '165px', paddingTop: '12px' }}>
+                <div className="at-chart-scroll">
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', height: '165px', paddingTop: '12px', minWidth: 'max-content' }}>
                   {trends.map((bucket) => {
                     const totalH = Math.max(10, Math.round((bucket.incidentCount / maxTrendValue) * 125));
                     const critH = bucket.criticalCount > 0 ? Math.max(8, Math.round((bucket.criticalCount / maxTrendValue) * 125)) : 0;
@@ -327,6 +326,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
                       </div>
                     );
                   })}
+                </div>
                 </div>
               )}
             </section>

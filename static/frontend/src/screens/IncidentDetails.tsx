@@ -154,7 +154,7 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({ incidentId, on
         <div className="at-card" style={{ padding: '20px' }}>
           <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: '0 0 10px 0' }}>Incident Overview</h2>
           <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', lineHeight: 1.55 }}>{incident.description}</p>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px', fontSize: '12.5px', paddingTop: '12px', borderTop: `1px solid ${COLORS.border}` }}>
+          <div className="at-grid-2" style={{ fontSize: '12.5px', paddingTop: '12px', borderTop: `1px solid ${COLORS.border}` }}>
             <div><strong>Source:</strong> {incident.source?.replace(/_/g, ' ')}</div>
             <div><strong>Patient Impact:</strong> {incident.patient_impact_level?.replace(/_/g, ' ')}</div>
             <div><strong>RPN Score:</strong> {incident.rpn_score ?? 'Not scored'}</div>

@@ -60,11 +60,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setApiDemoMode(false);
       return false;
     }
-    const isLocalHost =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     const enabled =
       window.location.search.includes('demo=1') ||
-      (isLocalHost && !ForgeBridgeClient.isForgeRuntime() && !getApiBearerToken());
+      (!ForgeBridgeClient.isForgeRuntime() && !getApiBearerToken());
     setApiDemoMode(enabled);
     return enabled;
   });

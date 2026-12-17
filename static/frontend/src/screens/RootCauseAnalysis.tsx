@@ -679,7 +679,7 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
             {/* Tab 4: Investigation History */}
             {activeTab === 'history' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px', padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
+                <div className="at-grid-2" style={{ padding: '14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}` }}>
                   <div>
                     <div style={TYPOGRAPHY.metadata}>Lead Investigator</div>
                     <div style={{ fontWeight: 600 }}>{investigation.lead_investigator_name}</div>

@@ -148,19 +148,23 @@ export const PageHeader: React.FC<{
       display: 'flex',
       justifyContent: 'space-between',
       alignItems: 'flex-start',
-      gap: '16px',
+      gap: '14px',
       marginBottom: '20px',
       flexWrap: 'wrap',
     }}
   >
-    <div>
+    <div style={{ minWidth: 0, flex: '1 1 240px' }}>
       {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
-      <h1 style={{ ...TYPOGRAPHY.pageTitle, margin: 0 }}>{title}</h1>
+      <h1 className="at-page-title">{title}</h1>
       {subtitle && (
-        <p style={{ margin: '4px 0 0 0', fontSize: '13.5px', color: COLORS.textSecondary }}>{subtitle}</p>
+        <p style={{ margin: '4px 0 0 0', fontSize: '13.5px', color: COLORS.textSecondary, wordBreak: 'break-word' }}>{subtitle}</p>
       )}
     </div>
-    {actions && <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>{actions}</div>}
+    {actions && (
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', maxWidth: '100%' }}>
+        {actions}
+      </div>
+    )}
   </div>
 );
 
@@ -397,23 +401,21 @@ export const DateRangePicker: React.FC<{
   onStartChange: (value: string) => void;
   onEndChange: (value: string) => void;
 }> = ({ startDate, endDate, onStartChange, onEndChange }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+  <div className="at-date-range">
     <input
       type="date"
-      className="at-input"
+      className="at-input at-date-input"
       aria-label="Start date"
       value={startDate}
       onChange={(e) => onStartChange(e.target.value)}
-      style={{ width: '145px' }}
     />
     <span style={{ fontSize: '12px', color: COLORS.textSecondary }}>to</span>
     <input
       type="date"
-      className="at-input"
+      className="at-input at-date-input"
       aria-label="End date"
       value={endDate}
       onChange={(e) => onEndChange(e.target.value)}
-      style={{ width: '145px' }}
     />
   </div>
 );
@@ -555,48 +557,21 @@ export const Modal: React.FC<{
   if (!isOpen) return null;
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.56)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-        padding: '16px',
-      }}
-      onClick={onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          backgroundColor: '#FFFFFF',
-          borderRadius: '12px',
-          width,
-          maxWidth: '94vw',
-          maxHeight: '90vh',
-          display: 'flex',
-          flexDirection: 'column',
-          boxShadow: SHADOWS.elevated,
-          overflow: 'hidden',
-        }}
-      >
-        <div
-          style={{
-            padding: '16px 22px',
-            borderBottom: `1px solid ${COLORS.border}`,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 600, color: COLORS.textMain }}>{title}</h3>
-          <button type="button" className="at-btn at-btn-ghost" onClick={onClose} aria-label="Close modal" style={{ padding: '4px' }}>
+    <div className="at-modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="at-modal-card" onClick={(e) => e.stopPropagation()} style={{ width }}>
+        <div className="at-modal-header">
+          <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 600, color: COLORS.textMain, minWidth: 0 }}>{title}</h3>
+          <button
+            type="button"
+            className="at-btn at-btn-ghost"
+            onClick={onClose}
+            aria-label="Close modal"
+            style={{ padding: '6px', minWidth: '40px', minHeight: '40px' }}
+          >
             <IconX size={18} />
           </button>
         </div>
-        <div style={{ padding: '20px 22px', overflowY: 'auto' }}>{children}</div>
+        <div className="at-modal-body">{children}</div>
       </div>
     </div>
   );
@@ -628,7 +603,7 @@ export const ConfirmationDialog: React.FC<{
   <Modal isOpen={isOpen} title={title} onClose={onCancel} width="480px">
     <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', color: COLORS.textSecondary }}>{message}</p>
     {children}
-    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px' }}>
+    <div className="at-modal-actions">
       <button type="button" className="at-btn at-btn-secondary" onClick={onCancel} disabled={busy}>
         {cancelLabel}
       </button>
@@ -665,6 +640,9 @@ export const SlideOverDrawer: React.FC<{
         zIndex: 950,
       }}
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
     >
       <aside
         onClick={(e) => e.stopPropagation()}
@@ -681,7 +659,7 @@ export const SlideOverDrawer: React.FC<{
       >
         <div
           style={{
-            padding: '18px 22px',
+            padding: '16px 18px',
             borderBottom: `1px solid ${COLORS.border}`,
             display: 'flex',
             justifyContent: 'space-between',
@@ -689,17 +667,23 @@ export const SlideOverDrawer: React.FC<{
             gap: '12px',
           }}
         >
-          <div>
-            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: COLORS.textMain }}>{title}</h2>
+          <div style={{ minWidth: 0 }}>
+            <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 700, color: COLORS.textMain, wordBreak: 'break-word' }}>{title}</h2>
             {subtitle && (
-              <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, marginTop: '2px' }}>{subtitle}</div>
+              <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, marginTop: '2px', wordBreak: 'break-word' }}>{subtitle}</div>
             )}
           </div>
-          <button type="button" className="at-btn at-btn-ghost" onClick={onClose} aria-label="Close drawer" style={{ padding: '6px' }}>
+          <button
+            type="button"
+            className="at-btn at-btn-ghost"
+            onClick={onClose}
+            aria-label="Close drawer"
+            style={{ padding: '6px', minWidth: '40px', minHeight: '40px', flexShrink: 0 }}
+          >
             <IconX size={18} />
           </button>
         </div>
-        <div style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>{children}</div>
+        <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 18px' }}>{children}</div>
       </aside>
     </div>
   );
@@ -714,10 +698,8 @@ export const AuditEventDetails: React.FC<{
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div
+        className="at-grid-2"
         style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-          gap: '12px',
           backgroundColor: COLORS.surfaceMuted,
           padding: '14px',
           borderRadius: '8px',

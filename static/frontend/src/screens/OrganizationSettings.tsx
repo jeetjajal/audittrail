@@ -112,7 +112,7 @@ export const OrganizationSettings: React.FC = () => {
             <input type="text" className="at-input at-mono" value={fdaId} onChange={(e) => setFdaId(e.target.value)} />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="at-grid-2">
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>ISO Standard</label>
               <input type="text" className="at-input" value={isoStandard} onChange={(e) => setIsoStandard(e.target.value)} />

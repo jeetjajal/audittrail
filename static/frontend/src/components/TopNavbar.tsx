@@ -17,7 +17,6 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     pendingApprovals,
     isAuthenticated,
     isDemoMode,
-    toggleDemoMode,
     logout,
   } = useAppContext();
 
@@ -26,6 +25,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     Array<{ id: string; label: string; sublabel: string; screen: ScreenId; entityId?: string }>
   >([]);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
   useEffect(() => {
@@ -94,14 +94,15 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     : 'QA';
 
   return (
+    <>
     <header className="at-topnav">
       {/* Left: Mobile Menu Trigger + Authenticated Organization Badge + Global Search */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
         {onOpenMobileMenu && (
           <button
             type="button"
             className="at-btn at-btn-secondary at-mobile-only"
-            style={{ padding: '7px 9px', minHeight: '38px' }}
+            style={{ padding: '8px', minWidth: '44px', minHeight: '44px', flexShrink: 0 }}
             aria-label="Open navigation menu"
             onClick={onOpenMobileMenu}
           >
@@ -110,11 +111,11 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         )}
         <div
           className="at-btn at-btn-secondary"
-          style={{ padding: '6px 10px', fontSize: '12px', cursor: 'default', minWidth: 0 }}
+          style={{ padding: '6px 10px', fontSize: '12px', cursor: 'default', minWidth: 0, maxWidth: '100%' }}
           title="Authenticated Organization (server-enforced)"
         >
           <IconBuilding size={15} color={COLORS.primary} />
-          <span style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ maxWidth: 'min(180px, 34vw)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {organization?.name || (isAuthenticated ? 'Loading Tenant...' : 'AuditTrail AI')}
           </span>
           {organization?.fda_establishment_id && (
@@ -206,15 +207,27 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         </div>
       </div>
 
-      {/* Right: Notifications, Role & Permission Indicator, User Profile */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      {/* Right: Mobile Search, Notifications, Role & Permission Indicator, User Profile */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        <button
+          type="button"
+          className="at-btn at-btn-secondary at-mobile-only"
+          style={{ padding: '8px', minWidth: '44px', minHeight: '44px' }}
+          aria-label={mobileSearchOpen ? 'Close search' : 'Open global search'}
+          aria-expanded={mobileSearchOpen}
+          onClick={() => setMobileSearchOpen((prev) => !prev)}
+        >
+          <IconSearch size={16} />
+        </button>
+
         {/* Notifications */}
         <div style={{ position: 'relative' }}>
           <button
             type="button"
             className="at-btn at-btn-secondary"
-            style={{ padding: '7px 10px', position: 'relative' }}
+            style={{ padding: '7px 10px', position: 'relative', minWidth: '44px' }}
             aria-label="Notifications"
+            aria-expanded={notifOpen}
             onClick={() => setNotifOpen((prev) => !prev)}
           >
             <IconBell size={16} />
@@ -238,20 +251,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
           </button>
 
           {notifOpen && (
-            <div
-              style={{
-                position: 'absolute',
-                top: '112%',
-                right: 0,
-                width: '320px',
-                backgroundColor: '#FFFFFF',
-                border: `1px solid ${COLORS.border}`,
-                borderRadius: '10px',
-                boxShadow: SHADOWS.elevated,
-                padding: '12px',
-                zIndex: 100,
-              }}
-            >
+            <div className="at-notif-popover">
               <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px', color: COLORS.textMain }}>
                 Pending Quality Authorizations ({pendingApprovals.length})
               </div>
@@ -347,18 +347,87 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
               Sign Out
             </button>
           )}
-          {!isAuthenticated && (
-            <button
-              type="button"
-              className={`at-btn ${isDemoMode ? 'at-btn-ai' : 'at-btn-primary'}`}
-              style={{ padding: '5px 10px', fontSize: '11.5px', minHeight: '32px' }}
-              onClick={() => toggleDemoMode()}
-            >
-              {isDemoMode ? 'Exit Demo' : 'Demo Data'}
-            </button>
-          )}
         </div>
       </div>
     </header>
+    {mobileSearchOpen && (
+      <div
+        className="at-mobile-only"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          padding: '10px 12px',
+          backgroundColor: '#FFFFFF',
+          borderBottom: `1px solid ${COLORS.border}`,
+          position: 'relative',
+          zIndex: 39,
+          width: '100%',
+        }}
+      >
+        <div style={{ position: 'relative', width: '100%' }}>
+          <span
+            style={{
+              position: 'absolute',
+              left: '10px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: COLORS.textSecondary,
+              pointerEvents: 'none',
+              display: 'flex',
+            }}
+          >
+            <IconSearch size={15} />
+          </span>
+          <input
+            type="text"
+            className="at-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Incident #, CAPA #..."
+            style={{ paddingLeft: '32px', backgroundColor: COLORS.surfaceMuted }}
+          />
+        </div>
+        {searchResults.length > 0 && (
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              border: `1px solid ${COLORS.border}`,
+              borderRadius: '8px',
+              overflow: 'hidden',
+              maxHeight: '220px',
+              overflowY: 'auto',
+            }}
+          >
+            {searchResults.map((hit) => (
+              <button
+                key={hit.id}
+                type="button"
+                onClick={() => {
+                  onNavigate(hit.screen, hit.entityId);
+                  setSearchOpen(false);
+                  setMobileSearchOpen(false);
+                  setSearchQuery('');
+                }}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  border: 'none',
+                  borderBottom: `1px solid ${COLORS.border}`,
+                  backgroundColor: '#FFFFFF',
+                  cursor: 'pointer',
+                  minHeight: '44px',
+                }}
+              >
+                <div style={{ fontSize: '13px', fontWeight: 600, color: COLORS.textMain }}>{hit.label}</div>
+                <div style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>{hit.sublabel}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
+    </>
   );
 };
