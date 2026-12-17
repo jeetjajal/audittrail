@@ -1,7 +1,7 @@
 # ============================================================================
 # Stage 1: Build Backend TypeScript
 # ============================================================================
-FROM node:20-alpine AS builder
+FROM node:20-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -14,7 +14,7 @@ RUN npm run typecheck && npm run build
 # ============================================================================
 # Stage 2: Production Runtime (Non-Root, Minimal, Production-Only Deps)
 # ============================================================================
-FROM node:20-alpine AS runtime
+FROM node:20-slim AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
