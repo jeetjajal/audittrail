@@ -1,16 +1,31 @@
-import { buildServer } from '../src/server';
 import crypto from 'crypto';
+import type { FastifyInstance } from 'fastify';
+import { buildServer } from '../src/server';
 import { withTenantTransaction } from '../src/middleware/tenant-context';
+import { createTestFitAuth, type TestFitAuthHarness } from './helpers/fit-test-auth';
 
 describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, Organization, Users)', () => {
-  const app = buildServer();
+  let app: FastifyInstance;
+  let fitAuth: TestFitAuthHarness;
   const testOrgId = crypto.randomUUID();
   const testUserId = crypto.randomUUID();
+  const targetUserId = crypto.randomUUID();
   const testRoleId = crypto.randomUUID();
+  const runSuffix = Date.now();
+  const testCloudId = `cloud-ph3-${runSuffix}`;
+  const testInstId = `inst-ph3-${runSuffix}`;
+  const testAccId = `acc-ph3-${runSuffix}`;
   let documentId: string;
   let workflowId: string;
 
+  const authHeaders = async (extra?: Record<string, string>): Promise<Record<string, string>> => ({
+    ...(await fitAuth.authHeaders({ installationId: testInstId, cloudId: testCloudId, accountId: testAccId })),
+    ...extra,
+  });
+
   beforeAll(async () => {
+    fitAuth = await createTestFitAuth();
+    app = buildServer({ fitJwksOverride: fitAuth.fitJwksOverride });
     await app.ready();
 
     // Setup isolated test organization
@@ -19,7 +34,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
         `INSERT INTO organizations (id, name, slug, atlassian_cloud_id, atlassian_installation_id, fda_establishment_id)
          VALUES ($1, 'Phase 3 Medical Devices Inc', $2, $3, $4, 'FDA-PH3-9999')
          ON CONFLICT (id) DO NOTHING;`,
-        [testOrgId, `org-ph3-${Date.now()}`, `cloud-ph3-${Date.now()}`, `inst-ph3-${Date.now()}`]
+        [testOrgId, `org-ph3-${runSuffix}`, testCloudId, testInstId]
       );
 
       await client.query(
@@ -33,13 +48,35 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
         `INSERT INTO users (id, organization_id, atlassian_account_id, email, full_name, job_title, is_active)
          VALUES ($1, $2, $3, 'ph3.admin@test.com', 'Dr. Sarah Ph3', 'Director of QA', TRUE)
          ON CONFLICT DO NOTHING;`,
-        [testUserId, testOrgId, `acc-ph3-${Date.now()}`]
+        [testUserId, testOrgId, testAccId]
+      );
+
+      await client.query(
+        `INSERT INTO users (id, organization_id, atlassian_account_id, email, full_name, job_title, is_active)
+         VALUES ($1, $2, $3, 'ph3.target@test.com', 'Dr. Target Ph3', 'QA Specialist', TRUE)
+         ON CONFLICT DO NOTHING;`,
+        [targetUserId, testOrgId, `${testAccId}-target`]
       );
 
       await client.query(
         `INSERT INTO user_roles (organization_id, user_id, role_id)
          VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;`,
         [testOrgId, testUserId, testRoleId]
+      );
+
+      await client.query(
+        `INSERT INTO role_permissions (organization_id, role_id, permission_id)
+         SELECT $1, $2, p.id FROM permissions p
+         WHERE p.code IN (
+           'evidence:read', 'evidence:write',
+           'analytics:read', 'analytics:generate',
+           'organization:read', 'organization:manage',
+           'user:read', 'user:manage',
+           'approval:read', 'approval:manage',
+           'capa:read', 'capa:write'
+         )
+         ON CONFLICT DO NOTHING;`,
+        [testOrgId, testRoleId]
       );
     });
   });
@@ -54,7 +91,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: { fileName: 'test.pdf' },
       });
       expect(res.statusCode).toBe(400);
@@ -65,7 +102,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           fileName: 'test.pdf',
           mimeType: 'application/pdf',
@@ -81,7 +118,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           fileName: 'validation_dossier.pdf',
           mimeType: 'application/pdf',
@@ -107,7 +144,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const presignRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           fileName: 'evidence_download_sample.pdf',
           mimeType: 'application/pdf',
@@ -117,6 +154,8 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       });
       expect(presignRes.statusCode).toBe(200);
       const presignBody = JSON.parse(presignRes.body);
+      expect(typeof presignBody.uploadUrl).toBe('string');
+      expect(presignBody.uploadUrl.length).toBeGreaterThan(0);
       expect(presignBody.s3Key).toMatch(new RegExp(`^evidence/${testOrgId}/[a-f0-9-]+/evidence_download_sample\\.pdf$`));
 
       // 2. Upload actual bytes to presigned URL (local mock receiver during automated test)
@@ -124,10 +163,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const putRes = await app.inject({
         method: 'PUT',
         url: uploadPath,
-        headers: {
-          'x-tenant-id': testOrgId,
-          'content-type': 'application/pdf',
-        },
+        headers: await authHeaders({ 'content-type': 'application/pdf' }),
         payload: content,
       });
       expect(putRes.statusCode).toBe(200);
@@ -136,7 +172,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const createRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           title: 'S3 Presigned Evidence Test Document',
           classification: 'EVIDENCE',
@@ -158,7 +194,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const dlRes = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${documentId}/download-url`,
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(dlRes.statusCode).toBe(200);
@@ -176,7 +212,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/analytics/overview',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -194,7 +230,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/analytics/reports/generate',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           reportType: 'CAPA_CLOSURE_PACKAGE',
           title: 'FDA CAPA & Non-Conformance Annual Review',
@@ -216,7 +252,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/analytics/reports',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -232,7 +268,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/organization',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -247,7 +283,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'PUT',
         url: '/api/v1/organization',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           name: 'Phase 3 Medical Technologies Global Inc',
           fdaEstablishmentId: 'FEI-3004899123',
@@ -264,7 +300,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/organization/retention',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -280,7 +316,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/users',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -296,7 +332,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: `/api/v1/users/${testUserId}`,
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -308,8 +344,8 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
     it('PATCH /api/v1/users/:id/status - should update status with regulatory justification', async () => {
       const res = await app.inject({
         method: 'PATCH',
-        url: `/api/v1/users/${testUserId}/status`,
-        headers: { 'x-tenant-id': testOrgId },
+        url: `/api/v1/users/${targetUserId}/status`,
+        headers: await authHeaders(),
         payload: {
           isActive: false,
           reasonForChange: 'Temporary sabbatical leave - revoking signature rights per SOP-SEC-0012',
@@ -323,8 +359,8 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       // Re-activate
       await app.inject({
         method: 'PATCH',
-        url: `/api/v1/users/${testUserId}/status`,
-        headers: { 'x-tenant-id': testOrgId },
+        url: `/api/v1/users/${targetUserId}/status`,
+        headers: await authHeaders(),
         payload: {
           isActive: true,
           reasonForChange: 'Returned to duty - re-instating QA Lead authorization',
@@ -336,7 +372,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/users/roles',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -349,13 +385,28 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
   // 5. Workflow Inspection
   describe('Workflow & Approval Inspection', () => {
     it('Create workflow and inspect via GET /api/v1/approvals/:id', async () => {
+      const capaRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/capas',
+        headers: await authHeaders(),
+        payload: {
+          capaType: 'CORRECTIVE',
+          title: 'Phase 3 Approval Target CAPA',
+          problemStatement: 'Test CAPA entity for approval workflow inspection.',
+          riskLevel: 'MEDIUM',
+          dueDate: '2026-12-31T00:00:00.000Z',
+        },
+      });
+      expect(capaRes.statusCode).toBe(201);
+      const capa = JSON.parse(capaRes.body);
+
       const wfRes = await app.inject({
         method: 'POST',
         url: '/api/v1/approvals',
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
         payload: {
           entityType: 'CAPA',
-          entityId: crypto.randomUUID(),
+          entityId: capa.id,
           workflowType: 'CAPA_CLOSURE',
           steps: [
             { stepOrder: 1, stepName: 'QA Director Authorization', requiredRoleId: testRoleId },
@@ -370,7 +421,7 @@ describe('AuditTrail AI — Phase 3.2 & 3.3 New Routes (Analytics, S3 Evidence, 
       const getRes = await app.inject({
         method: 'GET',
         url: `/api/v1/approvals/${workflowId}`,
-        headers: { 'x-tenant-id': testOrgId },
+        headers: await authHeaders(),
       });
 
       expect(getRes.statusCode).toBe(200);

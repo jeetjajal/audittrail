@@ -7,6 +7,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { Pool } from 'pg';
 import {
+  AppConfig,
   AppEnvironment,
   config,
   validateProductionDeploymentConfig,
@@ -27,8 +28,12 @@ import { createUnifiedApiAuth } from './middleware/auth-rbac';
 import {
   ManagedRedisRateLimitClient,
   RedisRateLimitClient,
+  createInMemoryRateLimitStore,
   createNodeRedisRateLimitClient,
   createRedisRateLimitStore,
+  createRedisRateLimitStoreClass,
+  createTenantActorRateLimitHook,
+  resolveStableRoutePattern,
 } from './middleware/redis-rate-limit';
 import { databaseHealthRoutes, healthRoutes } from './routes/health';
 import { authRoutes } from './routes/auth';
@@ -73,6 +78,16 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     options.allowInsecureDevHeaderBypassOverride ?? config.allowInsecureDevHeaderBypass;
   validateRuntimeSecurityConfig(effectiveEnvironment, effectiveAllowDevHeaderBypass);
   validateAuthConfig(effectiveAuthConfig);
+  if (
+    (effectiveEnvironment === 'production' || effectiveEnvironment === 'staging') &&
+    !options.rateLimitRedisClient
+  ) {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `Distributed Redis rate-limit client is required in '${effectiveEnvironment}' environment`,
+      500
+    );
+  }
 
   const app = Fastify({
     logger: {
@@ -161,6 +176,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     pool: effectivePool,
     runInTenantTx: effectiveRunInTenantTx,
     environment: effectiveEnvironment,
+    rateLimitRedisClient: options.rateLimitRedisClient,
   });
 
   // Protected API v1 Subsystem (Unified Forge FIT + Standalone Access JWT + Tenant RLS + RBAC)
@@ -173,34 +189,29 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     allowInsecureDevHeaderBypass: effectiveAllowDevHeaderBypass,
   });
   app.register(async (apiV1) => {
-    apiV1.addHook('preHandler', unifiedApiAuth);
+    const stage1StoreClass = options.rateLimitRedisClient
+      ? createRedisRateLimitStoreClass(options.rateLimitRedisClient, {
+          timeWindowMs: 60_000,
+          environment: effectiveEnvironment,
+        })
+      : undefined;
 
+    const stage2Store = options.rateLimitRedisClient
+      ? createRedisRateLimitStore(options.rateLimitRedisClient, {
+          timeWindowMs: 60_000,
+          environment: effectiveEnvironment,
+        })
+      : createInMemoryRateLimitStore({ timeWindowMs: 60_000 });
+
+    // Stage 1: Pre-authentication IP-only rate limiting on onRequest
     await apiV1.register(rateLimit, {
       global: true,
+      hook: 'onRequest',
       timeWindow: 60_000,
       skipOnError: false,
-      ...(options.rateLimitRedisClient
-        ? {
-            store: createRedisRateLimitStore(options.rateLimitRedisClient, {
-              timeWindowMs: 60_000,
-              environment: effectiveEnvironment,
-            }) as any,
-          }
-        : {}),
-      keyGenerator: (req) => {
-        if (req.authContext) {
-          return `api:${req.authContext.organizationId}:${req.authContext.actorId}:${req.routeOptions?.url || req.url.split('?')[0]}`;
-        }
-        return `api:ip:${req.ip}:${req.url.split('?')[0]}`;
-      },
-      max: (req) => {
-        const url = req.url;
-        if (url.startsWith('/api/v1/ai/')) return 30;
-        if (url.startsWith('/api/v1/audit/verify')) return 30;
-        if (url.startsWith('/api/v1/analytics/reports/generate')) return 20;
-        if (url.startsWith('/api/v1/documents')) return 60;
-        return 240;
-      },
+      ...(stage1StoreClass ? { store: stage1StoreClass as any } : {}),
+      keyGenerator: (req) => `api:ip:${req.ip}:${resolveStableRoutePattern(req)}`,
+      max: 120,
       errorResponseBuilder: (_req, context) => {
         const err = new Error(
           `Too many API requests. Retry after ${Math.ceil(context.ttl / 1000)} seconds.`
@@ -211,6 +222,12 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         return err;
       },
     });
+
+    // Authentication & Tenant/RBAC resolution
+    apiV1.addHook('preHandler', unifiedApiAuth);
+
+    // Stage 2: Post-authentication per-actor & per-tenant aggregate rate limiting
+    apiV1.addHook('preHandler', createTenantActorRateLimitHook({ store: stage2Store }));
 
     apiV1.register(databaseHealthRoutes, { prefix: '/health' });
     apiV1.register(incidentRoutes, { prefix: '/incidents' });
@@ -259,11 +276,21 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // Never expose source maps publicly
   // Centralized Secure Error Handler (Sanitizes stack traces & DB errors for compliance)
   app.setErrorHandler((error: unknown, req, reply) => {
-    const errObj = error as { statusCode?: number; name?: string; message?: string };
-    const statusCode = typeof errObj?.statusCode === 'number' ? errObj.statusCode : 500;
-    const errName = typeof errObj?.name === 'string' && errObj.name ? errObj.name : 'INTERNAL_SERVER_ERROR';
-    const errMessage =
-      error instanceof Error
+    const errObj = error as { statusCode?: number; name?: string; code?: string; message?: string };
+    const isRateLimitUnavailable = errObj?.code === 'RATE_LIMIT_STORE_UNAVAILABLE';
+    const statusCode = isRateLimitUnavailable
+      ? 503
+      : typeof errObj?.statusCode === 'number'
+        ? errObj.statusCode
+        : 500;
+    const errName = isRateLimitUnavailable
+      ? 'RATE_LIMIT_STORE_UNAVAILABLE'
+      : typeof errObj?.name === 'string' && errObj.name
+        ? errObj.name
+        : 'INTERNAL_SERVER_ERROR';
+    const errMessage = isRateLimitUnavailable
+      ? 'Distributed rate-limit store is unavailable'
+      : error instanceof Error
         ? error.message
         : typeof errObj?.message === 'string'
           ? errObj.message
@@ -285,11 +312,11 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     reply.status(statusCode).send({
       statusCode,
       error:
-        hideInternalErrorDetails && statusCode >= 500
+        hideInternalErrorDetails && statusCode >= 500 && !isRateLimitUnavailable
           ? 'INTERNAL_SERVER_ERROR'
           : errName,
       message:
-        hideInternalErrorDetails && statusCode >= 500
+        hideInternalErrorDetails && statusCode >= 500 && !isRateLimitUnavailable
           ? 'An unexpected internal error occurred'
           : errMessage,
       correlationId: req.correlationId,
@@ -299,35 +326,79 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   return app;
 }
 
-if (require.main === module) {
-  validateProductionDeploymentConfig(config);
-  let redisClient: ManagedRedisRateLimitClient | undefined;
-  if (config.rateLimitRedisUrl && config.rateLimitRedisUrl.trim().length > 0) {
-    redisClient = createNodeRedisRateLimitClient(config.rateLimitRedisUrl);
+export interface InitializeServerOptions extends BuildServerOptions {
+  redisClientFactory?: (redisUrl: string) => ManagedRedisRateLimitClient;
+}
+
+export async function initializeServerWithConfig(
+  cfg: AppConfig,
+  options: InitializeServerOptions = {}
+): Promise<{ server: FastifyInstance; redisClient?: ManagedRedisRateLimitClient }> {
+  validateProductionDeploymentConfig(cfg);
+
+  const { redisClientFactory = createNodeRedisRateLimitClient, ...buildOptions } = options;
+  let managedClient: ManagedRedisRateLimitClient | undefined;
+  let redisClient: RedisRateLimitClient | undefined = buildOptions.rateLimitRedisClient;
+
+  if (!redisClient && cfg.rateLimitRedisUrl && cfg.rateLimitRedisUrl.trim().length > 0) {
+    try {
+      managedClient = redisClientFactory(cfg.rateLimitRedisUrl);
+      if (managedClient.ping) {
+        await managedClient.ping();
+      }
+      redisClient = managedClient;
+    } catch {
+      try {
+        await managedClient?.close();
+      } catch {
+        // Ignore cleanup failure during startup abort
+      }
+      throw new AuthServiceError(
+        'AUTH_CONFIG_INVALID',
+        'Distributed Redis rate-limit client failed initialization',
+        500
+      );
+    }
   }
 
-  const server = buildServer({ rateLimitRedisClient: redisClient });
-  const shutdown = async (signal: string) => {
-    server.log.info(`Received ${signal}; shutting down gracefully`);
-    try {
-      await server.close();
-      await redisClient?.close();
-      await dbPool.end();
-      process.exit(0);
-    } catch (err) {
-      server.log.error(err);
-      process.exit(1);
-    }
-  };
-
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
-  process.once('SIGINT', () => void shutdown('SIGINT'));
-
-  server.listen({ port: config.port, host: config.host }, (err, address) => {
-    if (err) {
-      server.log.error(err);
-      process.exit(1);
-    }
-    server.log.info(`AuditTrail AI Remote Backend listening on ${address}`);
+  const server = buildServer({
+    ...buildOptions,
+    environmentOverride: buildOptions.environmentOverride ?? cfg.environment,
+    rateLimitRedisClient: redisClient,
   });
+
+  return { server, redisClient: managedClient };
+}
+
+if (require.main === module) {
+  void initializeServerWithConfig(config)
+    .then(({ server, redisClient }) => {
+      const shutdown = async (signal: string) => {
+        server.log.info(`Received ${signal}; shutting down gracefully`);
+        try {
+          await server.close();
+          await redisClient?.close();
+          await dbPool.end();
+          process.exit(0);
+        } catch (err) {
+          server.log.error(err);
+          process.exit(1);
+        }
+      };
+
+      process.once('SIGTERM', () => void shutdown('SIGTERM'));
+      process.once('SIGINT', () => void shutdown('SIGINT'));
+
+      server.listen({ port: config.port, host: config.host }, (err, address) => {
+        if (err) {
+          server.log.error(err);
+          process.exit(1);
+        }
+        server.log.info(`AuditTrail AI Remote Backend listening on ${address}`);
+      });
+    })
+    .catch((err) => {
+      console.error(err instanceof Error ? redactSensitiveData(err.message) : 'Server startup failed');
+      process.exit(1);
+    });
 }

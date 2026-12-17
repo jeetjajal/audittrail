@@ -17,7 +17,8 @@ import {
 import { IconAlertTriangle, IconRefresh, IconShieldCheck } from '../components/Icons';
 
 export const AuditLedger: React.FC = () => {
-  const { tenantId, pushToast } = useAppContext();
+  const { organization, pushToast } = useAppContext();
+  const tenantId = organization?.id || '';
 
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(true);

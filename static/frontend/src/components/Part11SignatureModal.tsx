@@ -75,23 +75,12 @@ export const Part11SignatureModal: React.FC<Part11SignatureModalProps> = ({
 
     setSubmitting(true);
     try {
-      // Attempt backend credential re-authentication if standalone auth is active.
-      // Never store or log the password anywhere.
-      const actorEmail = currentUser?.email;
-      let reauthMechanism: 'MFA_TOTP' | 'FIDO2_PASSKEY' | 'ATLASSIAN_REAUTH_JWT' = 'ATLASSIAN_REAUTH_JWT';
-      let reauthProofToken: string | undefined;
-
-      if (actorEmail) {
-        const reauthRes = await ApiClient.verifyCredentialsIfEnabled(actorEmail, password);
-        if (reauthRes.mode === 'STANDALONE_VERIFIED' && reauthRes.accessToken) {
-          reauthMechanism = 'ATLASSIAN_REAUTH_JWT';
-          reauthProofToken = reauthRes.accessToken;
-        }
-      }
-
       if (meaning === 'REJECTED') {
+        if (reason.trim().length < 5) {
+          setErrorMsg('Rejection rationale must be at least 5 characters.');
+          return;
+        }
         await ApiClient.rejectStep(stepId, reason.trim());
-        setPassword('');
         pushToast({
           type: 'warning',
           title: 'Approval Step Rejected',
@@ -102,15 +91,21 @@ export const Part11SignatureModal: React.FC<Part11SignatureModalProps> = ({
         return;
       }
 
+      const challenge = await ApiClient.createSignatureChallenge({
+        approvalStepId: stepId,
+        meaningOfSignature: meaning,
+        reauthMechanism: 'PASSWORD_STEP_UP',
+      });
+
       const res = await ApiClient.approveStep(stepId, {
         meaningOfSignature: meaning,
-        reauthMechanism,
-        ...(reauthProofToken ? { reauthProofToken } : {}),
+        reauthMechanism: 'PASSWORD_STEP_UP',
+        challengeId: challenge.challengeId,
+        challengeToken: challenge.challengeToken,
+        password,
         notes: reason.trim(),
       });
 
-      // Clear password from memory immediately after backend verification
-      setPassword('');
       pushToast({
         type: 'success',
         title: '21 CFR Part 11 Signature Recorded',
@@ -129,6 +124,7 @@ export const Part11SignatureModal: React.FC<Part11SignatureModalProps> = ({
     } catch (err) {
       setErrorMsg((err as Error).message || 'Failed to record electronic signature.');
     } finally {
+      setPassword('');
       setSubmitting(false);
     }
   };

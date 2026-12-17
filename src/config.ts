@@ -79,21 +79,102 @@ export interface AppConfig {
   auth: AuthConfig;
 }
 
+const FORBIDDEN_RUNTIME_DB_ROLES = new Set([
+  'postgres',
+  'audittrail_staging_user',
+  'audittrailstaging_oseh_user',
+  'audittrail_readonly_auditor',
+  'audittrail_tenant_lookup_owner',
+  'audittrail_outbox_router',
+]);
+
+/**
+ * Validates DATABASE_URL at startup for staging/production without logging credentials.
+ * Note: Server-side role attributes (NOSUPERUSER/NOBYPASSRLS) require live DB inspection.
+ */
+export function validateDatabaseUrlConfig(environment: AppEnvironment, databaseUrl: string): void {
+  if (environment !== 'production' && environment !== 'staging') {
+    return;
+  }
+
+  if (!databaseUrl || databaseUrl.trim().length === 0) {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `DATABASE_URL must be explicitly configured in '${environment}' environment`,
+      500
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(databaseUrl);
+  } catch {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `DATABASE_URL must be a valid PostgreSQL connection URI in '${environment}' environment`,
+      500
+    );
+  }
+
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `DATABASE_URL must use postgres:// or postgresql:// in '${environment}' environment`,
+      500
+    );
+  }
+
+  const dbName = parsed.pathname.replace(/^\/+/, '').toLowerCase();
+  const username = decodeURIComponent(parsed.username || '').toLowerCase();
+
+  if (!dbName || dbName === 'audittrail_dev' || dbName.endsWith('_dev') || dbName === 'audittrail_test_disposable') {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `DATABASE_URL cannot target '${dbName || 'empty'}' in '${environment}' environment`,
+      500
+    );
+  }
+
+  if (!username || FORBIDDEN_RUNTIME_DB_ROLES.has(username)) {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `DATABASE_URL must use an unprivileged application role in '${environment}' environment`,
+      500
+    );
+  }
+
+  if (environment === 'staging') {
+    if (dbName !== 'audittrail_staging') {
+      throw new AuthServiceError(
+        'AUTH_CONFIG_INVALID',
+        "DATABASE_URL must target 'audittrail_staging' in 'staging' environment",
+        500
+      );
+    }
+    if (username !== 'audittrail_app') {
+      throw new AuthServiceError(
+        'AUTH_CONFIG_INVALID',
+        "DATABASE_URL must use role 'audittrail_app' in 'staging' environment",
+        500
+      );
+    }
+  }
+}
+
 export function validateProductionDeploymentConfig(cfg: AppConfig): void {
   validateRuntimeSecurityConfig(cfg.environment, cfg.allowInsecureDevHeaderBypass);
   validateAuthConfig(cfg.auth);
+  validateDistributedRateLimitConfig(
+    cfg.environment,
+    cfg.rateLimitRedisUrl,
+    cfg.requireDistributedRateLimit
+  );
 
   if (cfg.environment !== 'production' && cfg.environment !== 'staging') {
     return;
   }
 
-  if (!cfg.databaseUrl || cfg.databaseUrl.trim().length === 0) {
-    throw new AuthServiceError(
-      'AUTH_CONFIG_INVALID',
-      `DATABASE_URL must be explicitly configured in '${cfg.environment}' environment`,
-      500
-    );
-  }
+  validateDatabaseUrlConfig(cfg.environment, cfg.databaseUrl);
 
   if (!cfg.s3AccessKeyId || !cfg.s3SecretAccessKey || !cfg.s3Bucket) {
     throw new AuthServiceError(
@@ -118,12 +199,6 @@ export function validateProductionDeploymentConfig(cfg: AppConfig): void {
       500
     );
   }
-
-  validateDistributedRateLimitConfig(
-    cfg.environment,
-    cfg.rateLimitRedisUrl,
-    cfg.requireDistributedRateLimit
-  );
 }
 
 const resolvedRegion = process.env.S3_REGION || process.env.AWS_REGION || 'auto';

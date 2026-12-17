@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
-import { ApiClient, getApiTenantContext } from '../services/api';
+import { ApiClient, getApiBearerToken } from '../services/api';
+
+function isSafeTransferUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    return parsed.protocol === 'https:' || parsed.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
 import { COLORS, TYPOGRAPHY } from '../styles/theme';
 import { ControlledDocument, Incident, CAPA } from '../types';
 import {
@@ -179,13 +188,15 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
 
       setUploadStage('UPLOADING');
       setUploadPct(55);
-      const { tenantId, userId } = getApiTenantContext();
+      if (!isSafeTransferUrl(presign.uploadUrl)) {
+        throw new Error('Rejected untrusted upload target URL');
+      }
+      const bearer = getApiBearerToken();
       const putHeaders: Record<string, string> = {
         'Content-Type': selectedFile.type || 'application/octet-stream',
       };
-      if (presign.isMock) {
-        putHeaders['x-tenant-id'] = tenantId;
-        if (userId) putHeaders['x-user-id'] = userId;
+      if (presign.isMock && bearer) {
+        putHeaders.Authorization = `Bearer ${bearer}`;
       }
 
       const uploadResp = await fetch(presign.uploadUrl, {
@@ -537,21 +548,27 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
             </div>
 
             {/* Download Action */}
-            {downloadMeta && (
+            {downloadMeta && isSafeTransferUrl(downloadMeta.downloadUrl) && (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: `1px solid ${COLORS.border}` }}>
                 <span style={{ fontSize: '12px', color: COLORS.textSecondary }}>
                   Presigned URL expires in {downloadMeta.expiresInSeconds}s
                 </span>
-                <a
-                  href={downloadMeta.downloadUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="at-btn at-btn-primary"
-                  style={{ textDecoration: 'none' }}
-                >
-                  <IconDownload size={14} />
-                  <span>Download Verified File</span>
-                </a>
+                {verifyInfo && !verifyInfo.verified ? (
+                  <span style={{ fontSize: '12px', color: COLORS.critical, fontWeight: 600 }}>
+                    Download blocked: SHA-256 verification failed
+                  </span>
+                ) : (
+                  <a
+                    href={downloadMeta.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="at-btn at-btn-primary"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <IconDownload size={14} />
+                    <span>Download Verified File</span>
+                  </a>
+                )}
               </div>
             )}
           </div>

@@ -19,6 +19,11 @@ import {
   generateOpaqueToken,
 } from '../auth';
 import { config } from '../config';
+import {
+  RedisRateLimitClient,
+  createRedisRateLimitStoreClass,
+  resolveStableRoutePattern,
+} from '../middleware/redis-rate-limit';
 import { dbPool, withTenantTransaction } from '../middleware/tenant-context';
 
 export const REFRESH_COOKIE_NAME = 'at_refresh_token';
@@ -32,6 +37,7 @@ export interface AuthRoutesOptions {
   pool?: Pool;
   runInTenantTx?: TenantTransactionRunner;
   environment?: 'development' | 'staging' | 'production' | 'test';
+  rateLimitRedisClient?: RedisRateLimitClient;
 }
 
 const registerSchema = z
@@ -217,8 +223,27 @@ export async function authRoutes(
   const environment = options.environment ?? config.environment;
   const isProduction = environment === 'production' || environment === 'staging';
 
+  if (isProduction && !options.rateLimitRedisClient) {
+    throw new AuthServiceError(
+      'AUTH_CONFIG_INVALID',
+      `Distributed Redis rate-limit client is required in '${environment}' environment`,
+      500
+    );
+  }
+
+  const authStoreClass = options.rateLimitRedisClient
+    ? createRedisRateLimitStoreClass(options.rateLimitRedisClient, {
+        timeWindowMs: authConfig.rateLimits.windowMs,
+        keyPrefix: 'rl:auth:',
+        environment,
+      })
+    : undefined;
+
   await fastify.register(rateLimit, {
     global: false,
+    skipOnError: false,
+    ...(authStoreClass ? { store: authStoreClass as any } : {}),
+    keyGenerator: (req) => `auth:ip:${req.ip}:${resolveStableRoutePattern(req)}`,
     errorResponseBuilder: (_req, context) => {
       const err = new AuthServiceError(
         'RATE_LIMITED',

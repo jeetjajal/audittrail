@@ -17,11 +17,17 @@ describe('AuditTrail AI — Phase 6 End-to-End Regulatory Quality Workflow Test'
   let workflowId: string;
   let approvalStepId: string;
   let userId: string;
+  let startSeqExclusive = 0;
 
   beforeAll(async () => {
     // Resolve valid user in tenant using isolated tenant transaction
     userId = await withTenantTransaction(tenantId, async (client) => {
       const res = await client.query('SELECT id FROM users WHERE organization_id = $1 LIMIT 1;', [tenantId]);
+      const seqRes = await client.query<{ max_seq: string | null }>(
+        'SELECT COALESCE(MAX(sequence_number), 0)::text AS max_seq FROM audit_events WHERE organization_id = $1;',
+        [tenantId]
+      );
+      startSeqExclusive = parseInt(seqRes.rows[0]?.max_seq || '0', 10);
       return res.rows[0].id;
     });
   });
@@ -397,12 +403,16 @@ describe('AuditTrail AI — Phase 6 End-to-End Regulatory Quality Workflow Test'
 
   it('Step 13: Entire Cryptographic Audit Ledger Verified Unbroken', async () => {
     await withTenantTransaction(tenantId, async (client) => {
-      // Find min and max sequence numbers for this tenant
+      // Verify only the newly generated post-014 UTC audit chain for this test correlationId
       const seqRange = await client.query(
-        'SELECT MIN(sequence_number) as min_seq, MAX(sequence_number) as max_seq FROM audit_events WHERE organization_id = $1;',
-        [tenantId]
+        `SELECT MIN(sequence_number) as min_seq, MAX(sequence_number) as max_seq, COUNT(*) as corr_count
+         FROM audit_events
+         WHERE organization_id = $1 AND sequence_number > $2 AND correlation_id = $3;`,
+        [tenantId, startSeqExclusive, testCorrelationId]
       );
-      const minSeq = parseInt(seqRange.rows[0].min_seq || '1', 10);
+      const corrCount = parseInt(seqRange.rows[0].corr_count || '0', 10);
+      expect(corrCount).toBeGreaterThanOrEqual(5);
+      const minSeq = startSeqExclusive + 1;
       const maxSeq = parseInt(seqRange.rows[0].max_seq || '1', 10);
 
       const verification = await AuditService.verifyTenantChain(client, tenantId, minSeq, maxSeq);

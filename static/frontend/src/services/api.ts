@@ -18,8 +18,11 @@ import {
 
 import { handleDemoApiRequest } from './demo-data';
 
-const runtimeEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
-const API_BASE = runtimeEnv?.REACT_APP_API_URL || '/api/v1';
+declare const __AUDITTRAIL_API_BASE__: string | undefined;
+
+const API_BASE =
+  (typeof __AUDITTRAIL_API_BASE__ !== 'undefined' && __AUDITTRAIL_API_BASE__) ||
+  '/api/v1';
 
 let activeBearerToken: string | undefined;
 let activeCsrfToken: string | undefined;

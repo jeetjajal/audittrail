@@ -1,32 +1,73 @@
 import crypto from 'crypto';
 import { Readable, Writable } from 'stream';
+import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../src/server';
 import { withTenantTransaction } from '../src/middleware/tenant-context';
 import { S3Service, StorageServiceError } from '../src/services/s3-service';
+import { createTestFitAuth, type TestFitAuthHarness } from './helpers/fit-test-auth';
 
 describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Security Suite', () => {
-  const app = buildServer();
+  let app: FastifyInstance;
+  let fitAuth: TestFitAuthHarness;
   const tenantA = crypto.randomUUID();
   const tenantB = crypto.randomUUID();
   const userA = crypto.randomUUID();
   const userB = crypto.randomUUID();
+  const runSuffix = Date.now();
+  const cloudA = `b2-cloud-a-${runSuffix}`;
+  const instA = `b2-inst-a-${runSuffix}`;
+  const accA = `b2-acc-a-${runSuffix}`;
+  const cloudB = `b2-cloud-b-${runSuffix}`;
+  const instB = `b2-inst-b-${runSuffix}`;
+  const accB = `b2-acc-b-${runSuffix}`;
+
+  const headersA = async (extra?: Record<string, string>): Promise<Record<string, string>> => ({
+    ...(await fitAuth.authHeaders({ installationId: instA, cloudId: cloudA, accountId: accA })),
+    ...extra,
+  });
+
+  const headersB = async (extra?: Record<string, string>): Promise<Record<string, string>> => ({
+    ...(await fitAuth.authHeaders({ installationId: instB, cloudId: cloudB, accountId: accB })),
+    ...extra,
+  });
 
   beforeAll(async () => {
+    fitAuth = await createTestFitAuth();
+    app = buildServer({ fitJwksOverride: fitAuth.fitJwksOverride });
     await app.ready();
 
-    // Provision isolated Tenant A and Tenant B in PostgreSQL
+    // Provision isolated Tenant A and Tenant B in PostgreSQL with evidence RBAC permissions
+    const roleA = crypto.randomUUID();
+    const roleB = crypto.randomUUID();
     await withTenantTransaction(tenantA, async (client) => {
       await client.query(
         `INSERT INTO organizations (id, name, slug, atlassian_cloud_id, atlassian_installation_id)
          VALUES ($1, 'B2 Security Test Org A', $2, $3, $4)
          ON CONFLICT (id) DO NOTHING;`,
-        [tenantA, `b2-org-a-${Date.now()}`, `b2-cloud-a-${Date.now()}`, `b2-inst-a-${Date.now()}`]
+        [tenantA, `b2-org-a-${runSuffix}`, cloudA, instA]
+      );
+      await client.query(
+        `INSERT INTO roles (id, organization_id, code, name, description)
+         VALUES ($1, $2, 'EVIDENCE_USER', 'Evidence Operator', 'B2 Test Role')
+         ON CONFLICT DO NOTHING;`,
+        [roleA, tenantA]
       );
       await client.query(
         `INSERT INTO users (id, organization_id, atlassian_account_id, email, full_name, job_title, is_active)
          VALUES ($1, $2, $3, 'qa.a@b2test.com', 'QA Lead A', 'Quality Engineer', TRUE)
          ON CONFLICT (id) DO NOTHING;`,
-        [userA, tenantA, `b2-acc-a-${Date.now()}`]
+        [userA, tenantA, accA]
+      );
+      await client.query(
+        `INSERT INTO user_roles (organization_id, user_id, role_id)
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;`,
+        [tenantA, userA, roleA]
+      );
+      await client.query(
+        `INSERT INTO role_permissions (organization_id, role_id, permission_id)
+         SELECT $1, $2, p.id FROM permissions p WHERE p.code IN ('evidence:read', 'evidence:write')
+         ON CONFLICT DO NOTHING;`,
+        [tenantA, roleA]
       );
     });
 
@@ -35,13 +76,30 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
         `INSERT INTO organizations (id, name, slug, atlassian_cloud_id, atlassian_installation_id)
          VALUES ($1, 'B2 Security Test Org B', $2, $3, $4)
          ON CONFLICT (id) DO NOTHING;`,
-        [tenantB, `b2-org-b-${Date.now()}`, `b2-cloud-b-${Date.now()}`, `b2-inst-b-${Date.now()}`]
+        [tenantB, `b2-org-b-${runSuffix}`, cloudB, instB]
+      );
+      await client.query(
+        `INSERT INTO roles (id, organization_id, code, name, description)
+         VALUES ($1, $2, 'EVIDENCE_USER', 'Evidence Operator', 'B2 Test Role')
+         ON CONFLICT DO NOTHING;`,
+        [roleB, tenantB]
       );
       await client.query(
         `INSERT INTO users (id, organization_id, atlassian_account_id, email, full_name, job_title, is_active)
          VALUES ($1, $2, $3, 'qa.b@b2test.com', 'QA Lead B', 'Quality Engineer', TRUE)
          ON CONFLICT (id) DO NOTHING;`,
-        [userB, tenantB, `b2-acc-b-${Date.now()}`]
+        [userB, tenantB, accB]
+      );
+      await client.query(
+        `INSERT INTO user_roles (organization_id, user_id, role_id)
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;`,
+        [tenantB, userB, roleB]
+      );
+      await client.query(
+        `INSERT INTO role_permissions (organization_id, role_id, permission_id)
+         SELECT $1, $2, p.id FROM permissions p WHERE p.code IN ('evidence:read', 'evidence:write')
+         ON CONFLICT DO NOTHING;`,
+        [tenantB, roleB]
       );
     });
   });
@@ -257,7 +315,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const presignRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA, 'x-user-id': userA },
+        headers: await headersA(),
         payload: {
           fileName: 'clinical_protocol.pdf',
           mimeType: 'application/pdf',
@@ -267,6 +325,8 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       });
       expect(presignRes.statusCode).toBe(200);
       const presignBody = JSON.parse(presignRes.body);
+      expect(typeof presignBody.uploadUrl).toBe('string');
+      expect(presignBody.uploadUrl.length).toBeGreaterThan(0);
       expect(presignBody.objectLockEnabled).toBe(false);
       expect(presignBody.expiresInSeconds).toBeLessThanOrEqual(900);
 
@@ -274,19 +334,36 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const putRes = await app.inject({
         method: 'PUT',
         url: new URL(presignBody.uploadUrl).pathname,
-        headers: { 'x-tenant-id': tenantA, 'content-type': 'application/pdf' },
+        headers: await headersA({ 'content-type': 'application/pdf' }),
         payload: samplePdf,
       });
       expect(putRes.statusCode).toBe(200);
 
-      // Register document (client intentionally passes untrusted tenant/org fields to ensure they are ignored)
+      // Attempted spoof of organizationId/tenantId in strict payload must be rejected with 400
+      const spoofedCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/documents',
+        headers: await headersA(),
+        payload: {
+          organizationId: tenantB,
+          tenantId: tenantB,
+          title: 'Clinical Investigation Protocol',
+          classification: 'EVIDENCE',
+          fileName: 'clinical_protocol.pdf',
+          storageS3Uri: presignBody.s3Uri,
+          sha256Checksum: expectedHash,
+          mimeType: 'application/pdf',
+          fileSizeBytes: samplePdf.length,
+        },
+      });
+      expect(spoofedCreateRes.statusCode).toBe(400);
+
+      // Register document using clean payload; tenant identity is derived exclusively from authContext
       const createRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantA, 'x-user-id': userA },
+        headers: await headersA(),
         payload: {
-          organizationId: tenantB, // Attempted spoof in payload — must be ignored
-          tenantId: tenantB,
           title: 'Clinical Investigation Protocol',
           classification: 'EVIDENCE',
           fileName: 'clinical_protocol.pdf',
@@ -298,6 +375,20 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       });
       expect(createRes.statusCode).toBe(201);
       const doc = JSON.parse(createRes.body);
+      const detailRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/documents/${doc.id}`,
+        headers: await headersA(),
+      });
+      expect(detailRes.statusCode).toBe(200);
+      expect(JSON.parse(detailRes.body).organization_id).toBe(tenantA);
+
+      const crossDetailRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/documents/${doc.id}`,
+        headers: await headersB(),
+      });
+      expect(crossDetailRes.statusCode).toBe(404);
       expect(doc.currentVersion.sha256_checksum).toBe(expectedHash);
       expect(Number(doc.currentVersion.file_size_bytes)).toBe(samplePdf.length);
 
@@ -305,7 +396,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const verifyRes = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${doc.id}/verify`,
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
       });
       expect(verifyRes.statusCode).toBe(200);
       expect(JSON.parse(verifyRes.body).verified).toBe(true);
@@ -314,16 +405,18 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const dlUrlRes = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${doc.id}/download-url`,
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
       });
       expect(dlUrlRes.statusCode).toBe(200);
       const dlMeta = JSON.parse(dlUrlRes.body);
+      expect(typeof dlMeta.downloadUrl).toBe('string');
+      expect(dlMeta.downloadUrl.length).toBeGreaterThan(0);
       expect(dlMeta.expiresInSeconds).toBeLessThanOrEqual(300);
 
       const dlBytesRes = await app.inject({
         method: 'GET',
         url: new URL(dlMeta.downloadUrl).pathname,
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
       });
       expect(dlBytesRes.statusCode).toBe(200);
       const downloadedHash = crypto.createHash('sha256').update(dlBytesRes.rawPayload).digest('hex');
@@ -338,7 +431,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           title: 'Ghost Metadata Only Document',
           classification: 'EVIDENCE',
@@ -362,26 +455,29 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const presignRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'mismatch_test.pdf',
           mimeType: 'application/pdf',
           sha256Checksum: realSha,
         },
       });
+      expect(presignRes.statusCode).toBe(200);
       const presignBody = JSON.parse(presignRes.body);
+      expect(typeof presignBody.uploadUrl).toBe('string');
+      expect(presignBody.uploadUrl.length).toBeGreaterThan(0);
 
       await app.inject({
         method: 'PUT',
         url: new URL(presignBody.uploadUrl).pathname,
-        headers: { 'x-tenant-id': tenantA, 'content-type': 'application/pdf' },
+        headers: await headersA({ 'content-type': 'application/pdf' }),
         payload: realPdf,
       });
 
       const mismatchRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           title: 'Checksum Mismatch Attempt',
           classification: 'EVIDENCE',
@@ -400,7 +496,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const okRes = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           title: 'Tamper Detection Test',
           classification: 'EVIDENCE',
@@ -425,7 +521,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const tamperVerifyRes = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${doc.id}/verify`,
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
       });
       expect(tamperVerifyRes.statusCode).toBe(409);
       expect(JSON.parse(tamperVerifyRes.body).error).toBe('CHECKSUM_MISMATCH');
@@ -440,7 +536,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const presignZero = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'empty.pdf',
           mimeType: 'application/pdf',
@@ -456,7 +552,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const putEmpty = await app.inject({
         method: 'PUT',
         url: `/api/v1/documents/mock-upload/${key}`,
-        headers: { 'x-tenant-id': tenantA, 'content-type': 'application/pdf' },
+        headers: await headersA({ 'content-type': 'application/pdf' }),
         payload: Buffer.alloc(0),
       });
       expect(putEmpty.statusCode).toBe(400);
@@ -471,7 +567,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const presignBig = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'too_big.pdf',
           mimeType: 'application/pdf',
@@ -521,7 +617,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const presignA = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'tenant_a_secret.pdf',
           mimeType: 'application/pdf',
@@ -529,12 +625,15 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
           fileSizeBytes: pdf.length,
         },
       });
+      expect(presignA.statusCode).toBe(200);
       const presignBodyA = JSON.parse(presignA.body);
+      expect(typeof presignBodyA.uploadUrl).toBe('string');
+      expect(presignBodyA.uploadUrl.length).toBeGreaterThan(0);
 
       await app.inject({
         method: 'PUT',
         url: new URL(presignBodyA.uploadUrl).pathname,
-        headers: { 'x-tenant-id': tenantA, 'content-type': 'application/pdf' },
+        headers: await headersA({ 'content-type': 'application/pdf' }),
         payload: pdf,
       });
 
@@ -542,7 +641,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const crossRegister = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantB },
+        headers: await headersB(),
         payload: {
           title: 'Stolen Reference Attempt',
           classification: 'EVIDENCE',
@@ -560,7 +659,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const crossPut = await app.inject({
         method: 'PUT',
         url: new URL(presignBodyA.uploadUrl).pathname,
-        headers: { 'x-tenant-id': tenantB, 'content-type': 'application/pdf' },
+        headers: await headersB({ 'content-type': 'application/pdf' }),
         payload: Buffer.from('overwrite'),
       });
       expect(crossPut.statusCode).toBe(403);
@@ -570,7 +669,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const registerA = await app.inject({
         method: 'POST',
         url: '/api/v1/documents',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           title: 'Tenant A Protected Document',
           classification: 'EVIDENCE',
@@ -587,7 +686,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const crossDlUrl = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/${docA.id}/download-url`,
-        headers: { 'x-tenant-id': tenantB },
+        headers: await headersB(),
       });
       expect(crossDlUrl.statusCode).toBe(404);
 
@@ -595,7 +694,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const crossMockDl = await app.inject({
         method: 'GET',
         url: `/api/v1/documents/mock-download/${presignBodyA.s3Key}`,
-        headers: { 'x-tenant-id': tenantB },
+        headers: await headersB(),
       });
       expect(crossMockDl.statusCode).toBe(403);
       expect(JSON.parse(crossMockDl.body).error).toBe('CROSS_TENANT_KEY_FORBIDDEN');
@@ -608,7 +707,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const badMime = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'payload.exe',
           mimeType: 'application/x-msdownload',
@@ -622,7 +721,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const mismatchExt = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: 'script.js',
           mimeType: 'application/pdf',
@@ -636,7 +735,7 @@ describe('AuditTrail AI — Backblaze B2 S3-Compatible Storage, Integrity & Secu
       const traversal = await app.inject({
         method: 'POST',
         url: '/api/v1/documents/presign-upload',
-        headers: { 'x-tenant-id': tenantA },
+        headers: await headersA(),
         payload: {
           fileName: '../../etc/passwd.pdf',
           mimeType: 'application/pdf',

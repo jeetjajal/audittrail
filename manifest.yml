@@ -44,15 +44,12 @@ resources:
 permissions:
   scopes:
     - read:jira-work
-    - write:jira-work
     - read:jira-user
     - storage:app
   external:
     fetch:
       backend:
         - https://audittrail-backend.onrender.com
-        - http://localhost:3000
-        - http://127.0.0.1:3000
 
 app:
   id: ari:cloud:ecosystem::app/c8b9d31e-4512-4cf0-8ef5-9a842f1b0a11

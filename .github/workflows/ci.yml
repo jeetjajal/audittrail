@@ -1,0 +1,90 @@
+name: AuditTrail AI Pre-Live CI Security & Quality Gates
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-verify:
+    name: Backend Typecheck, Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies (reproducible lockfile)
+        run: npm ci --ignore-scripts
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Backend build
+        run: npm run build
+
+      - name: Isolated unit & security regression tests
+        run: npm run test:unit
+
+      - name: Verify no hardcoded secrets or forbidden dev bypass defaults
+        run: |
+          ! grep -rnE "ALLOW_INSECURE_DEV_HEADER_BYPASS\s*=\s*['\"]?true" src/ .env.example
+          ! grep -rnE "postgres://[^:]+:[^@$\{]+@" src/ scripts/
+
+  frontend-verify:
+    name: Frontend Build & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: static/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix static/frontend ci --ignore-scripts
+
+      - name: Build frontend bundle (no sourcemaps)
+        run: npm --prefix static/frontend run build
+
+      - name: Verify no source maps emitted
+        run: test ! -f static/frontend/build/bundle.js.map
+
+      - name: Frontend dependency audit
+        run: npm --prefix static/frontend audit --audit-level=high
+
+  dependency-audit:
+    name: Production Dependency Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install production lockfile metadata check
+        run: npm ci --omit=dev --ignore-scripts
+
+      - name: Audit production dependencies (fail on high/critical)
+        run: npm audit --omit=dev --audit-level=high

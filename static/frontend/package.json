@@ -4,7 +4,7 @@
   "private": true,
   "description": "AuditTrail AI - Medical Device eQMS React Custom UI for Atlassian Forge",
   "scripts": {
-    "build": "tsc && esbuild src/index.tsx --bundle --outfile=build/bundle.js --minify --sourcemap --platform=browser --target=es2020"
+    "build": "tsc && node scripts/build.mjs"
   },
   "dependencies": {
     "react": "^18.2.0",

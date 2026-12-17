@@ -1,9 +1,11 @@
+import { FastifyReply, FastifyRequest } from 'fastify';
 import net from 'net';
 import tls from 'tls';
 import { AppEnvironment } from '../config';
 
 export interface RedisRateLimitClient {
   eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<[number, number]>;
+  ping?(): Promise<void>;
 }
 
 export interface ManagedRedisRateLimitClient extends RedisRateLimitClient {
@@ -88,12 +90,70 @@ export function createRedisRateLimitStore(
   };
 }
 
+/**
+ * Constructor wrapper compatible with @fastify/rate-limit's `new Store(globalParams)` contract.
+ */
+export function createRedisRateLimitStoreClass(
+  client: RedisRateLimitClient,
+  options: {
+    timeWindowMs?: number;
+    keyPrefix?: string;
+    environment?: AppEnvironment;
+  } = {}
+): new (globalParams?: { timeWindow?: number }) => FastifyRateLimitStore {
+  return class RedisRateLimitStore implements FastifyRateLimitStore {
+    private readonly delegate: FastifyRateLimitStore;
+
+    constructor(globalParams?: { timeWindow?: number }) {
+      const tw =
+        typeof globalParams?.timeWindow === 'number' && globalParams.timeWindow > 0
+          ? globalParams.timeWindow
+          : options.timeWindowMs;
+      this.delegate = createRedisRateLimitStore(client, {
+        ...options,
+        timeWindowMs: tw,
+      });
+    }
+
+    public incr(key: string, cb: (err: Error | null, result?: RateLimitStoreResult) => void): void {
+      this.delegate.incr(key, cb);
+    }
+
+    public child(routeOptions: { timeWindow?: number; [key: string]: unknown }): FastifyRateLimitStore {
+      return this.delegate.child(routeOptions);
+    }
+  };
+}
+
 export function validateDistributedRateLimitConfig(
   environment: AppEnvironment,
   redisUrl?: string,
   requireDistributed = false
 ): void {
-  if ((environment === 'production' || environment === 'staging') && requireDistributed) {
+  if (environment === 'production' || environment === 'staging') {
+    if (!requireDistributed) {
+      throw new Error(
+        `REQUIRE_DISTRIBUTED_RATE_LIMIT=true is mandatory in '${environment}' environment`
+      );
+    }
+    if (!redisUrl || !redisUrl.trim()) {
+      throw new Error(
+        `RATE_LIMIT_REDIS_URL is required in '${environment}' environment`
+      );
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(redisUrl);
+    } catch {
+      throw new Error('RATE_LIMIT_REDIS_URL must be a valid rediss:// URL');
+    }
+    if (parsed.protocol !== 'rediss:') {
+      throw new Error(`RATE_LIMIT_REDIS_URL must use TLS (rediss://) in ${environment}`);
+    }
+    return;
+  }
+
+  if (requireDistributed) {
     if (!redisUrl || !redisUrl.trim()) {
       throw new Error(
         `RATE_LIMIT_REDIS_URL is required when REQUIRE_DISTRIBUTED_RATE_LIMIT=true in '${environment}'`
@@ -105,8 +165,8 @@ export function validateDistributedRateLimitConfig(
     } catch {
       throw new Error('RATE_LIMIT_REDIS_URL must be a valid redis:// or rediss:// URL');
     }
-    if ((environment === 'production' || environment === 'staging') && parsed.protocol !== 'rediss:') {
-      throw new Error(`RATE_LIMIT_REDIS_URL must use TLS (rediss://) in ${environment}`);
+    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+      throw new Error('RATE_LIMIT_REDIS_URL must use redis:// or rediss://');
     }
   }
 }
@@ -297,6 +357,20 @@ export function createNodeRedisRateLimitClient(
       );
       return run;
     },
+    ping(): Promise<void> {
+      const run = queue.then(async () => {
+        const sock = await ensureConnected();
+        const res = await sendRawCommand(sock, ['PING']);
+        if (res !== 'PONG') {
+          throw new Error('Unexpected Redis PING response');
+        }
+      });
+      queue = run.then(
+        () => undefined,
+        () => undefined
+      );
+      return run;
+    },
     async close(): Promise<void> {
       closed = true;
       if (socket && !socket.destroyed) {
@@ -308,5 +382,157 @@ export function createNodeRedisRateLimitClient(
       }
       destroySocket();
     },
+  };
+}
+
+export function incrStoreAsync(
+  store: FastifyRateLimitStore,
+  key: string
+): Promise<RateLimitStoreResult> {
+  return new Promise((resolve, reject) => {
+    store.incr(key, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      if (!result) {
+        reject(new RateLimitStoreUnavailableError());
+        return;
+      }
+      resolve(result);
+    });
+  });
+}
+
+/**
+ * Bounded in-memory FastifyRateLimitStore for local development/test only
+ * when no Redis client is provided. Never used when rateLimitRedisClient is configured.
+ */
+export function createInMemoryRateLimitStore(
+  options: { timeWindowMs?: number; maxKeys?: number } = {}
+): FastifyRateLimitStore {
+  const timeWindowMs = Math.max(1000, options.timeWindowMs ?? 60_000);
+  const maxKeys = Math.max(100, options.maxKeys ?? 10_000);
+  const entries = new Map<string, { current: number; expiresAt: number }>();
+
+  const pruneExpired = (now: number) => {
+    for (const [k, v] of entries) {
+      if (v.expiresAt <= now) {
+        entries.delete(k);
+      }
+    }
+  };
+
+  return {
+    incr(key: string, cb: (err: Error | null, result?: RateLimitStoreResult) => void): void {
+      const now = Date.now();
+      const existing = entries.get(key);
+      if (existing && existing.expiresAt > now) {
+        existing.current += 1;
+        cb(null, { current: existing.current, ttl: Math.max(1, existing.expiresAt - now) });
+        return;
+      }
+
+      if (existing) {
+        entries.delete(key);
+      }
+      if (entries.size >= maxKeys) {
+        pruneExpired(now);
+      }
+      if (entries.size >= maxKeys) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey !== undefined) {
+          entries.delete(oldestKey);
+        }
+      }
+
+      entries.set(key, { current: 1, expiresAt: now + timeWindowMs });
+      cb(null, { current: 1, ttl: timeWindowMs });
+    },
+    child(routeOptions: { timeWindow?: number }): FastifyRateLimitStore {
+      const childWindow =
+        typeof routeOptions.timeWindow === 'number' && routeOptions.timeWindow > 0
+          ? routeOptions.timeWindow
+          : timeWindowMs;
+      return createInMemoryRateLimitStore({ timeWindowMs: childWindow, maxKeys });
+    },
+  };
+}
+
+export function resolveStableRoutePattern(req: FastifyRequest): string {
+  const pattern = req.routeOptions?.url;
+  return typeof pattern === 'string' && pattern.length > 0 ? pattern : '__unmatched__';
+}
+
+export function getAuthenticatedRateLimitRule(
+  routePattern: string
+): { actorMax: number; tenantMax: number } {
+  if (routePattern.startsWith('/api/v1/ai/')) {
+    return { actorMax: 30, tenantMax: 120 };
+  }
+  if (routePattern.startsWith('/api/v1/audit/verify')) {
+    return { actorMax: 30, tenantMax: 120 };
+  }
+  if (routePattern.startsWith('/api/v1/analytics/reports/generate')) {
+    return { actorMax: 20, tenantMax: 60 };
+  }
+  if (routePattern.startsWith('/api/v1/documents')) {
+    return { actorMax: 60, tenantMax: 300 };
+  }
+  return { actorMax: 240, tenantMax: 1000 };
+}
+
+/**
+ * Stage 2 post-authentication preHandler rate limiter.
+ * Enforces per-actor and per-tenant aggregate limits using only server-verified req.authContext.
+ */
+export function createTenantActorRateLimitHook(options: {
+  store: FastifyRateLimitStore;
+}) {
+  return async function enforceTenantActorRateLimit(
+    req: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> {
+    if (reply.sent) {
+      return;
+    }
+
+    const auth = req.authContext;
+    if (!auth || !auth.organizationId || !auth.actorId) {
+      reply.status(401).send({
+        statusCode: 401,
+        error: 'UNAUTHENTICATED',
+        message: 'Authenticated tenant and actor context required',
+      });
+      return;
+    }
+
+    const routePattern = resolveStableRoutePattern(req);
+    const { actorMax, tenantMax } = getAuthenticatedRateLimitRule(routePattern);
+    const actorKey = `api:tenant:${auth.organizationId}:actor:${auth.actorId}:${routePattern}`;
+    const tenantKey = `api:tenant:${auth.organizationId}:${routePattern}`;
+
+    const actorRes = await incrStoreAsync(options.store, actorKey);
+    const tenantRes = await incrStoreAsync(options.store, tenantKey);
+
+    const remaining = Math.max(0, Math.min(actorMax - actorRes.current, tenantMax - tenantRes.current));
+    const resetSec = Math.max(1, Math.ceil(Math.max(actorRes.ttl, tenantRes.ttl) / 1000));
+    reply.header('X-RateLimit-Limit', String(actorMax));
+    reply.header('X-RateLimit-Remaining', String(remaining));
+    reply.header('X-RateLimit-Reset', String(resetSec));
+
+    if (actorRes.current > actorMax || tenantRes.current > tenantMax) {
+      const ttlMs = actorRes.current > actorMax ? actorRes.ttl : tenantRes.ttl;
+      const retryAfterSec = Math.max(1, Math.ceil(ttlMs / 1000));
+      reply.header('Retry-After', String(retryAfterSec));
+
+      const err = new Error(
+        `Too many API requests. Retry after ${retryAfterSec} seconds.`
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 429;
+      err.code = 'RATE_LIMITED';
+      err.name = 'RATE_LIMITED';
+      throw err;
+    }
   };
 }
