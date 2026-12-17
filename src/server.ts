@@ -334,7 +334,11 @@ export async function initializeServerWithConfig(
   cfg: AppConfig,
   options: InitializeServerOptions = {}
 ): Promise<{ server: FastifyInstance; redisClient?: ManagedRedisRateLimitClient }> {
+  const logDiagnostic = cfg.environment === 'production' || cfg.environment === 'staging';
   validateProductionDeploymentConfig(cfg);
+  if (logDiagnostic) {
+    console.info(JSON.stringify({ event: 'CONFIG_VALIDATION_SUCCESS' }));
+  }
 
   const { redisClientFactory = createNodeRedisRateLimitClient, ...buildOptions } = options;
   let managedClient: ManagedRedisRateLimitClient | undefined;
@@ -342,9 +346,15 @@ export async function initializeServerWithConfig(
 
   if (!redisClient && cfg.rateLimitRedisUrl && cfg.rateLimitRedisUrl.trim().length > 0) {
     try {
+      if (logDiagnostic) {
+        console.info(JSON.stringify({ event: 'REDIS_CONNECT_BEGIN' }));
+      }
       managedClient = redisClientFactory(cfg.rateLimitRedisUrl);
       if (managedClient.ping) {
         await managedClient.ping();
+      }
+      if (logDiagnostic) {
+        console.info(JSON.stringify({ event: 'REDIS_PING_SUCCESS' }));
       }
       redisClient = managedClient;
     } catch {
@@ -366,11 +376,15 @@ export async function initializeServerWithConfig(
     environmentOverride: buildOptions.environmentOverride ?? cfg.environment,
     rateLimitRedisClient: redisClient,
   });
+  if (logDiagnostic) {
+    console.info(JSON.stringify({ event: 'FASTIFY_INIT_SUCCESS' }));
+  }
 
   return { server, redisClient: managedClient };
 }
 
 if (require.main === module) {
+  console.info(JSON.stringify({ event: 'STARTUP_BEGIN' }));
   void initializeServerWithConfig(config)
     .then(({ server, redisClient }) => {
       const shutdown = async (signal: string) => {
@@ -389,12 +403,13 @@ if (require.main === module) {
       process.once('SIGTERM', () => void shutdown('SIGTERM'));
       process.once('SIGINT', () => void shutdown('SIGINT'));
 
+      server.log.info({ event: 'HTTP_LISTEN_BEGIN' }, 'Starting HTTP listener');
       server.listen({ port: config.port, host: config.host }, (err, address) => {
         if (err) {
           server.log.error(err);
           process.exit(1);
         }
-        server.log.info(`AuditTrail AI Remote Backend listening on ${address}`);
+        server.log.info({ event: 'HTTP_LISTEN_SUCCESS' }, `AuditTrail AI Remote Backend listening on ${address}`);
       });
     })
     .catch((err) => {

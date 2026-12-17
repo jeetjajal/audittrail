@@ -2,6 +2,10 @@ import argon2 from 'argon2';
 import { Argon2Params } from './auth-config';
 import { AuthServiceError } from './types';
 
+if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging') {
+  console.info(JSON.stringify({ event: 'ARGON2_IMPORT_SUCCESS' }));
+}
+
 const DEFAULT_ARGON2_PARAMS: Argon2Params = {
   memoryCostKiB: 19456,
   timeCost: 2,

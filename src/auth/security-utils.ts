@@ -137,3 +137,7 @@ export function logSecurityEvent(logger: SecurityLogger, event: SecurityEventInp
     logger.warn(sanitizedPayload, `Security event: ${event.eventType}`);
   }
 }
+
+if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging') {
+  console.info(JSON.stringify({ event: 'ARGON2_IMPORT_BEGIN' }));
+}
