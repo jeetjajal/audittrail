@@ -935,6 +935,24 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
             <span>Flag as FDA 21 CFR Part 803 MDR Reportable</span>
           </label>
 
+          {(createForm.severity === 'CRITICAL' ||
+            createForm.isMdrReportable ||
+            ['SERIOUS_INJURY_REVERSIBLE', 'LIFE_THREATENING_PERMANENT', 'DEATH'].includes(createForm.patientImpactLevel)) && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                backgroundColor: COLORS.warningSoft,
+                border: '1px solid #FDE68A',
+                fontSize: '12px',
+                color: '#92400E',
+                fontWeight: 600,
+              }}
+            >
+              FDA 21 CFR Part 803 • 30-Day / 5-Day MDR Assessment Recommended based on selected severity or patient impact.
+            </div>
+          )}
+
           {createForm.isMdrReportable && (
             <div>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '5px' }}>MDR Screening Rationale</label>

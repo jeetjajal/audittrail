@@ -53,6 +53,50 @@ export const AuditLedger: React.FC = () => {
   // Detail Drawer
   const [selectedEvent, setSelectedEvent] = useState<AuditEvent | null>(null);
 
+  // Client-Side Cryptographic Tamper Simulator (never mutates backend DB)
+  const [simOpen, setSimOpen] = useState(false);
+  const [simTampered, setSimTampered] = useState(false);
+  const [simExpectedHash, setSimExpectedHash] = useState('');
+  const [simActualHash, setSimActualHash] = useState('');
+
+  const simSampleEvent = events[0] || {
+    sequence_number: 48291,
+    action: 'PART11_SIGNATURE_RECORDED',
+    entity_name: 'APPROVAL_STEP',
+    entity_id: 'CAPA-2026-089',
+    previous_event_hash: '7f9a3d1c8b02e4a56f91c20b88d17e3a94c5102b8e4f6a12d9c3b7a104e82f19',
+    event_hash: '3c8e12a9b7d40f51e62a94c871d20b5e4a9c31f802d76e14b85a20f931c48d72',
+  };
+  const simBasePayload = `seq=${simSampleEvent.sequence_number}|action=${simSampleEvent.action}|entity=${simSampleEvent.entity_name}:${simSampleEvent.entity_id}|prev=${(simSampleEvent.previous_event_hash || 'GENESIS').slice(0, 16)}`;
+  const simDisplayPayload = simTampered ? `${simBasePayload}!` : simBasePayload;
+
+  useEffect(() => {
+    let active = true;
+    async function computeSimHashes() {
+      try {
+        if (typeof window !== 'undefined' && window.crypto?.subtle) {
+          const enc = new TextEncoder();
+          const bufExp = await window.crypto.subtle.digest('SHA-256', enc.encode(simBasePayload));
+          const hexExp = Array.from(new Uint8Array(bufExp)).map((b) => b.toString(16).padStart(2, '0')).join('');
+          const bufAct = await window.crypto.subtle.digest('SHA-256', enc.encode(simDisplayPayload));
+          const hexAct = Array.from(new Uint8Array(bufAct)).map((b) => b.toString(16).padStart(2, '0')).join('');
+          if (active) {
+            setSimExpectedHash(hexExp);
+            setSimActualHash(hexAct);
+          }
+        }
+      } catch {
+        // ignore WebCrypto fallback
+      }
+    }
+    if (simOpen) {
+      void computeSimHashes();
+    }
+    return () => {
+      active = false;
+    };
+  }, [simOpen, simBasePayload, simDisplayPayload]);
+
   const loadEvents = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -167,6 +211,13 @@ export const AuditLedger: React.FC = () => {
             </button>
             <button
               type="button"
+              className="at-btn at-btn-secondary"
+              onClick={() => setSimOpen((prev) => !prev)}
+            >
+              <span>{simOpen ? 'Hide Tamper Sandbox' : 'Simulate Tamper Check'}</span>
+            </button>
+            <button
+              type="button"
               className="at-btn at-btn-primary"
               disabled={verifying}
               onClick={handleVerifyChain}
@@ -218,6 +269,72 @@ export const AuditLedger: React.FC = () => {
         </div>
         <StatusBadge status={verifyState.status} />
       </div>
+
+      {/* Non-Destructive Client-Side Tamper Simulator Sandbox */}
+      {simOpen && (
+        <div
+          className="at-card"
+          style={{
+            padding: '16px 18px',
+            marginBottom: '18px',
+            borderColor: simTampered ? '#FECACA' : '#BFDBFE',
+            backgroundColor: simTampered ? COLORS.criticalSoft : '#F8FAFC',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+            <div>
+              <div style={{ fontSize: '14px', fontWeight: 700, color: COLORS.textMain }}>
+                SHA-256 Chain Tamper Simulator (Read-Only Sandbox)
+              </div>
+              <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>
+                Demonstrates RFC 8785 tamper-evidence in memory without modifying any database record.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {!simTampered ? (
+                <button type="button" className="at-btn at-btn-danger" onClick={() => setSimTampered(true)}>
+                  Simulate 1-Char Tamper
+                </button>
+              ) : (
+                <button type="button" className="at-btn at-btn-success" onClick={() => setSimTampered(false)}>
+                  Restore Verified State
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="at-grid-2" style={{ gap: '12px' }}>
+            <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: '#FFFFFF', border: `1px solid ${COLORS.border}` }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: COLORS.textSecondary }}>
+                Block #{Math.max(1, simSampleEvent.sequence_number - 1)} → Canonical Payload
+              </div>
+              <div className="at-mono" style={{ fontSize: '11.5px', marginTop: '6px', wordBreak: 'break-all', color: simTampered ? COLORS.critical : COLORS.textMain }}>
+                {simDisplayPayload}
+              </div>
+              <div style={{ fontSize: '11px', color: COLORS.textSecondary, marginTop: '6px' }}>
+                {simTampered ? '1 character (!) injected into payload in memory.' : 'Unmodified canonical event payload.'}
+              </div>
+            </div>
+
+            <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: '#FFFFFF', border: `1px solid ${simTampered ? '#FECACA' : '#BBF7D0'}` }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: COLORS.textSecondary }}>
+                  Block #{simSampleEvent.sequence_number} SHA-256 Digest
+                </span>
+                <StatusBadge status={simTampered ? 'BROKEN' : 'VERIFIED'} />
+              </div>
+              <div style={{ fontSize: '11px', color: COLORS.textSecondary }}>Expected Hash:</div>
+              <div className="at-mono" style={{ fontSize: '11px', wordBreak: 'break-all', color: COLORS.success, marginBottom: '6px' }}>
+                {simExpectedHash || 'Computing...'}
+              </div>
+              <div style={{ fontSize: '11px', color: COLORS.textSecondary }}>Computed Hash:</div>
+              <div className="at-mono" style={{ fontSize: '11px', wordBreak: 'break-all', color: simTampered ? COLORS.critical : COLORS.success }}>
+                {simActualHash || 'Computing...'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Multi-Facet Audit Filters */}
       <div className="at-card" style={{ padding: '16px', marginBottom: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>

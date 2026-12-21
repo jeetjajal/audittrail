@@ -150,6 +150,25 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({ incidentId, on
         {incident.is_mdr_reportable && <StatusBadge status="MDR REPORTABLE" />}
       </div>
 
+      {(incident.severity === 'CRITICAL' ||
+        incident.is_mdr_reportable ||
+        ['SERIOUS_INJURY_REVERSIBLE', 'LIFE_THREATENING_PERMANENT', 'DEATH'].includes(incident.patient_impact_level || '')) && (
+        <div
+          style={{
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: COLORS.warningSoft,
+            border: '1px solid #FDE68A',
+            fontSize: '12.5px',
+            color: '#92400E',
+            fontWeight: 600,
+            marginBottom: '16px',
+          }}
+        >
+          FDA 21 CFR Part 803 • 30-Day / 5-Day MDR Assessment Recommended — Ensure regulatory screening rationale and containment evidence are documented.
+        </div>
+      )}
+
       <div className="at-grid-auto" style={{ marginBottom: '20px' }}>
         <div className="at-card" style={{ padding: '20px' }}>
           <h2 style={{ ...TYPOGRAPHY.cardTitle, margin: '0 0 10px 0' }}>Incident Overview</h2>

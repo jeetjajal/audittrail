@@ -830,9 +830,9 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
                   marginBottom: '14px',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '6px', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '11px', fontWeight: 700, color: COLORS.ai }}>
-                    {aiModelName || 'Gemini Model'} {aiConfidence ? `• ${Math.round(aiConfidence * 100)}%` : ''}
+                    {aiModelName || 'Gemini Model'} {aiConfidence ? `• ${Math.round(aiConfidence * 100)}% Confidence (pgvector)` : '• pgvector RAG'}
                   </span>
                   <StatusBadge status={aiSuggestion.human_review_status} />
                 </div>
@@ -840,9 +840,14 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
                   {aiSuggestion.structured_content?.statement || 'No hypothesis statement returned.'}
                 </p>
                 {aiSuggestion.structured_content?.rationale && (
-                  <p style={{ margin: '0 0 8px 0', fontSize: '12px', color: COLORS.textSecondary }}>
-                    {aiSuggestion.structured_content.rationale}
-                  </p>
+                  <details style={{ marginBottom: '8px' }}>
+                    <summary style={{ fontSize: '11.5px', fontWeight: 700, color: COLORS.ai, cursor: 'pointer' }}>
+                      Why AI Suggested This (Citations & Context)
+                    </summary>
+                    <p style={{ margin: '6px 0 0 0', fontSize: '12px', color: COLORS.textSecondary, lineHeight: 1.45 }}>
+                      {aiSuggestion.structured_content.rationale}
+                    </p>
+                  </details>
                 )}
                 {evidenceDocs.length > 0 && (
                   <div style={{ fontSize: '11.5px', color: COLORS.textSecondary, marginBottom: '10px' }}>
@@ -1061,6 +1066,12 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
         onCancel={() => setAcceptDialogOpen(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {acceptEditedText.trim() !== (aiSuggestion?.structured_content?.statement || '').trim() && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 10px', borderRadius: '6px', backgroundColor: COLORS.aiSoft, border: '1px solid #C7D2FE', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 600, color: COLORS.ai }}>Human-in-the-Loop Modification Detected</span>
+              <StatusBadge status="EDITED_BEFORE_ACCEPT" />
+            </div>
+          )}
           <div>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Verified Root Cause Statement</label>
             <textarea

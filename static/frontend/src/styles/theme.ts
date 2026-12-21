@@ -434,6 +434,36 @@ const GLOBAL_CSS = `
     }
   }
 
+  @keyframes at-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+  .at-skeleton {
+    background: linear-gradient(90deg, #F1F5F9 25%, #E2E8F0 50%, #F1F5F9 75%);
+    background-size: 200% 100%;
+    animation: at-shimmer 1.4s ease-in-out infinite;
+    border-radius: 6px;
+  }
+
+  @media print {
+    .at-sidebar-desktop,
+    .at-topnav,
+    .at-mobile-bottom-nav,
+    .at-no-print,
+    .at-btn {
+      display: none !important;
+    }
+    .at-main-scroll {
+      overflow: visible !important;
+      padding: 0 !important;
+      height: auto !important;
+    }
+    .at-card {
+      box-shadow: none !important;
+      break-inside: avoid;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition-duration: 0.01ms !important;

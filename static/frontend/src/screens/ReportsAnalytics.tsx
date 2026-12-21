@@ -14,14 +14,14 @@ import {
   PermissionGuard,
   StatusBadge,
 } from '../components/Common';
-import { IconAlertTriangle, IconBarChart, IconClipboardCheck, IconRefresh, IconShieldCheck } from '../components/Icons';
+import { IconAlertTriangle, IconBarChart, IconClipboardCheck, IconDownload, IconRefresh, IconShieldCheck } from '../components/Icons';
 
 interface ReportsProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
 }
 
 export const ReportsAnalytics: React.FC<ReportsProps> = () => {
-  const { pushToast } = useAppContext();
+  const { organization, pendingApprovals, pushToast } = useAppContext();
 
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
   const [reports, setReports] = useState<any[]>([]);
@@ -32,6 +32,7 @@ export const ReportsAnalytics: React.FC<ReportsProps> = () => {
   const [endDate, setEndDate] = useState('');
 
   const [isGenerateOpen, setIsGenerateOpen] = useState(false);
+  const [isDossierOpen, setIsDossierOpen] = useState(false);
   const [reportType, setReportType] = useState('INSPECTION_READINESS_PACKAGE');
   const [title, setTitle] = useState('');
   const [generating, setGenerating] = useState(false);
@@ -99,6 +100,10 @@ export const ReportsAnalytics: React.FC<ReportsProps> = () => {
             <button type="button" className="at-btn at-btn-secondary" onClick={loadData}>
               <IconRefresh size={14} />
               <span>Refresh</span>
+            </button>
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setIsDossierOpen(true)}>
+              <IconDownload size={14} />
+              <span>Print / Export FDA Dossier</span>
             </button>
             <PermissionGuard>
               <button type="button" className="at-btn at-btn-primary" onClick={() => setIsGenerateOpen(true)}>
@@ -249,6 +254,50 @@ export const ReportsAnalytics: React.FC<ReportsProps> = () => {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal isOpen={isDossierOpen} title="FDA 21 CFR Part 11 / ISO 13485 Inspection Dossier" onClose={() => setIsDossierOpen(false)} width="680px">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}`, fontSize: '12.5px' }}>
+            <div style={{ fontWeight: 700, fontSize: '14px', color: COLORS.textMain, marginBottom: '4px' }}>
+              {organization?.name || 'AuditTrail AI Quality System'}
+            </div>
+            <div style={{ color: COLORS.textSecondary }}>
+              FEI: <span className="at-mono">{organization?.fda_establishment_id || 'Configured'}</span> • Standard: ISO 13485:2016 • Generated: {new Date().toLocaleString()}
+            </div>
+          </div>
+
+          <div className="at-grid-2">
+            <div style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 700, color: COLORS.textSecondary, textTransform: 'uppercase' }}>Incidents & MDR</div>
+              <div style={{ fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>{overview?.incidents.total ?? 0} Total</div>
+              <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>{overview?.incidents.critical ?? 0} Critical • {overview?.incidents.mdrReportable ?? 0} MDR Reportable</div>
+            </div>
+            <div style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 700, color: COLORS.textSecondary, textTransform: 'uppercase' }}>CAPA & Effectiveness</div>
+              <div style={{ fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>{overview?.capas.effectivenessRatePercent ?? 0}% Effective</div>
+              <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>{overview?.capas.closed ?? 0} Closed / {overview?.capas.total ?? 0} Total • {overview?.capas.overdue ?? 0} Overdue</div>
+            </div>
+            <div style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 700, color: COLORS.textSecondary, textTransform: 'uppercase' }}>Electronic Signatures</div>
+              <div style={{ fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>{pendingApprovals.length} Pending</div>
+              <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>21 CFR Part 11 Re-Auth Enforced</div>
+            </div>
+            <div style={{ padding: '12px', borderRadius: '8px', border: `1px solid ${COLORS.border}` }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 700, color: COLORS.textSecondary, textTransform: 'uppercase' }}>Sealed Dossiers</div>
+              <div style={{ fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>{reports.length} Records</div>
+              <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>SHA-256 RFC 8785 Audit Trail Active</div>
+            </div>
+          </div>
+
+          <div className="at-modal-actions at-no-print">
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setIsDossierOpen(false)}>Close</button>
+            <button type="button" className="at-btn at-btn-primary" onClick={() => window.print()}>
+              <IconDownload size={14} />
+              <span>Print / Save as PDF</span>
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

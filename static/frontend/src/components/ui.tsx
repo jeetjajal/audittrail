@@ -498,19 +498,29 @@ export const EmptyState: React.FC<{
 );
 
 export const LoadingState: React.FC<{ message?: string }> = ({ message = 'Loading authorized eQMS records...' }) => (
-  <div
-    className="at-card"
-    style={{
-      padding: '36px 24px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: '12px',
-      color: COLORS.textSecondary,
-    }}
-  >
-    <IconRefresh size={18} color={COLORS.primary} className="at-spin" />
-    <span style={{ fontSize: '13.5px', fontWeight: 500 }}>{message}</span>
+  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+    <div className="at-card" style={{ padding: '14px 18px', display: 'flex', alignItems: 'center', gap: '10px', color: COLORS.textSecondary }}>
+      <IconRefresh size={16} color={COLORS.primary} className="at-spin" />
+      <span style={{ fontSize: '13px', fontWeight: 600 }}>{message}</span>
+    </div>
+    <div className="at-grid-kpi">
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="at-card" style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div className="at-skeleton" style={{ height: '12px', width: '55%' }} />
+          <div className="at-skeleton" style={{ height: '26px', width: '40%' }} />
+          <div className="at-skeleton" style={{ height: '11px', width: '75%' }} />
+        </div>
+      ))}
+    </div>
+    <div className="at-card" style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      {[0, 1, 2].map((r) => (
+        <div key={r} style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+          <div className="at-skeleton" style={{ height: '14px', width: '18%' }} />
+          <div className="at-skeleton" style={{ height: '14px', width: '52%' }} />
+          <div className="at-skeleton" style={{ height: '14px', width: '24%' }} />
+        </div>
+      ))}
+    </div>
   </div>
 );
 
