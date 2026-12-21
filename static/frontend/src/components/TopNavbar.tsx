@@ -18,7 +18,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     pendingApprovals,
     isAuthenticated,
     isDemoMode,
+    loginWithEmailPassword,
     logout,
+    pushToast,
   } = useAppContext();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -34,6 +36,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     typeof window !== 'undefined' ? window.matchMedia('(display-mode: standalone)').matches : false
   );
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+  const [liveModalOpen, setLiveModalOpen] = useState(false);
+  const [liveEmail, setLiveEmail] = useState('');
+  const [livePassword, setLivePassword] = useState('');
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveHealthStatus, setLiveHealthStatus] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const notifBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -110,6 +119,47 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     const url = new URL(window.location.href);
     url.searchParams.set('v', String(Date.now()));
     window.location.replace(url.toString());
+  };
+
+  const handleCheckLiveServer = async () => {
+    setCheckingHealth(true);
+    setLiveError(null);
+    setLiveHealthStatus('Waking up eQMS server (~50s cold start on free tier)...');
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 55000);
+      const res = await fetch('https://audittrail-ai-backend-qrc8.onrender.com/health/ready', {
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || `HTTP ${res.status}`);
+      }
+      setLiveHealthStatus(`READY • DB: ${data.database || 'CONNECTED'} (${data.latencyMs ?? 0}ms)`);
+    } catch (err) {
+      setLiveHealthStatus(null);
+      setLiveError((err as Error).name === 'AbortError' ? 'Server wake-up timed out. Please retry in a few seconds.' : (err as Error).message);
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
+  const handleLiveSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liveEmail.trim() || !livePassword) return;
+    setLiveBusy(true);
+    setLiveError(null);
+    try {
+      await loginWithEmailPassword(liveEmail.trim(), livePassword);
+      setLivePassword('');
+      setLiveModalOpen(false);
+      pushToast({ type: 'success', title: 'Live Session Active', message: 'Connected to production AuditTrail AI backend.' });
+    } catch (err) {
+      setLiveError((err as Error).message || 'Sign-in failed. Verify credentials or backend AUTH_STANDALONE_ENABLED.');
+    } finally {
+      setLiveBusy(false);
+    }
   };
   const [readNotifIds, setReadNotifIds] = useState<string[]>(() => {
     try {
@@ -490,48 +540,55 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
           )}
         </div>
 
-        {/* Role & Permission Indicator */}
-        <div
+        {/* Connection Mode & Role Indicator */}
+        <button
+          type="button"
           className="at-desktop-only"
+          onClick={() => setLiveModalOpen(true)}
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
             padding: '5px 10px',
             borderRadius: '999px',
-            backgroundColor: COLORS.successSoft,
-            border: '1px solid #BBF7D0',
+            backgroundColor: isAuthenticated && !isDemoMode ? COLORS.successSoft : COLORS.aiSoft,
+            border: `1px solid ${isAuthenticated && !isDemoMode ? '#BBF7D0' : '#C7D2FE'}`,
             fontSize: '11.5px',
             fontWeight: 600,
-            color: COLORS.success,
+            color: isAuthenticated && !isDemoMode ? COLORS.success : COLORS.ai,
+            cursor: 'pointer',
           }}
-          title={`${currentPermissions.length} authorized permissions active`}
+          title={`${isAuthenticated && !isDemoMode ? 'Live API Connected' : 'Sandbox Demo Mode'} • Click to configure live sign-in`}
         >
           <IconShieldCheck size={14} />
-          <span>{primaryRole}</span>
-          {currentPermissions.length > 0 && <span>({currentPermissions.length} perms)</span>}
-        </div>
+          <span>{isAuthenticated && !isDemoMode ? `Live API • ${primaryRole}` : `Sandbox • ${primaryRole}`}</span>
+        </button>
 
-        {/* Authenticated User Profile (Read-Only) */}
+        {/* Authenticated User Profile / Live Sign-In Trigger */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div
+          <button
+            type="button"
+            onClick={() => setLiveModalOpen(true)}
             style={{
               width: '32px',
               height: '32px',
               borderRadius: '50%',
               backgroundColor: COLORS.sidebar,
               color: '#FFFFFF',
+              border: 'none',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: '12px',
               fontWeight: 700,
               flexShrink: 0,
+              cursor: 'pointer',
             }}
-            title={currentUser?.full_name || 'Guest'}
+            aria-label="Account & Live Connection"
+            title={`${currentUser?.full_name || 'Guest'} — Click for Live Backend & Sign-In`}
           >
             {initials}
-          </div>
+          </button>
           <div className="at-desktop-only" style={{ fontSize: '12.5px', fontWeight: 600, color: COLORS.textMain }}>
             {currentUser?.full_name || 'Guest'}
           </div>
@@ -626,6 +683,73 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         )}
       </div>
     )}
+
+    <Modal isOpen={liveModalOpen} title="Live eQMS Connection & Sign-In" onClose={() => setLiveModalOpen(false)} width="460px">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ padding: '10px 12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontSize: '12.5px', fontWeight: 700, color: COLORS.textMain }}>
+              Mode: {isAuthenticated && !isDemoMode ? 'Live API Connected' : 'Sandbox Demo (Graceful Fallback)'}
+            </div>
+            <div style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>
+              {liveHealthStatus || 'Verify Render backend readiness or sign in to a live tenant.'}
+            </div>
+          </div>
+          <button type="button" className="at-btn at-btn-secondary" style={{ fontSize: '12px', padding: '6px 10px' }} disabled={checkingHealth} onClick={() => void handleCheckLiveServer()}>
+            <IconRefresh size={13} className={checkingHealth ? 'at-spin' : undefined} />
+            <span>{checkingHealth ? 'Checking...' : 'Check Server'}</span>
+          </button>
+        </div>
+
+        {liveError && (
+          <div style={{ padding: '9px 12px', borderRadius: '7px', backgroundColor: COLORS.criticalSoft, border: '1px solid #FECACA', color: COLORS.critical, fontSize: '12px' }}>
+            {liveError}
+          </div>
+        )}
+
+        {!isAuthenticated || isDemoMode ? (
+          <form onSubmit={(e) => void handleLiveSignIn(e)} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Work Email</label>
+              <input
+                type="email"
+                className="at-input"
+                required
+                placeholder="qa.lead@company.com"
+                value={liveEmail}
+                onChange={(e) => setLiveEmail(e.target.value)}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Password</label>
+              <input
+                type="password"
+                className="at-input"
+                required
+                placeholder="Enter password..."
+                value={livePassword}
+                onChange={(e) => setLivePassword(e.target.value)}
+              />
+            </div>
+            <div className="at-modal-actions" style={{ marginTop: '4px' }}>
+              <button type="button" className="at-btn at-btn-secondary" onClick={() => setLiveModalOpen(false)}>
+                Continue in Sandbox
+              </button>
+              <button type="submit" className="at-btn at-btn-primary" disabled={liveBusy}>
+                {liveBusy ? 'Signing In...' : 'Sign In to Live API'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="at-modal-actions" style={{ marginTop: '4px' }}>
+            <button type="button" className="at-btn at-btn-secondary" onClick={() => setLiveModalOpen(false)}>Close</button>
+            <button type="button" className="at-btn at-btn-danger" onClick={() => { void logout(); setLiveModalOpen(false); }}>
+              Sign Out
+            </button>
+          </div>
+        )}
+      </div>
+    </Modal>
 
     <Modal isOpen={installHelpOpen} title="Install AuditTrail AI App" onClose={() => setInstallHelpOpen(false)} width="440px">
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>

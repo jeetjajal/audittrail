@@ -188,7 +188,7 @@ export const KPIStatCard: React.FC<{
 
   return (
     <div
-      className="at-card"
+      className="at-card at-kpi-card"
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -206,11 +206,12 @@ export const KPIStatCard: React.FC<{
         flexDirection: 'column',
         justifyContent: 'space-between',
         gap: '10px',
+        minWidth: 0,
         transition: 'transform 0.12s ease, box-shadow 0.12s ease',
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span style={{ fontSize: '12px', fontWeight: 600, color: COLORS.textSecondary, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+        <span style={{ fontSize: '12px', fontWeight: 600, color: COLORS.textSecondary, textTransform: 'uppercase', letterSpacing: '0.04em', minWidth: 0 }}>
           {title}
         </span>
         {icon && (
@@ -224,14 +225,15 @@ export const KPIStatCard: React.FC<{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
             }}
           >
             {icon}
           </div>
         )}
       </div>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }}>
-        <span style={{ fontSize: '28px', fontWeight: 700, color: COLORS.textMain, lineHeight: 1.1 }}>{value}</span>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+        <span className="at-kpi-value" style={{ fontSize: '28px', fontWeight: 700, color: COLORS.textMain, lineHeight: 1.1 }}>{value}</span>
         {badgeText && (
           <span
             style={{
@@ -241,6 +243,8 @@ export const KPIStatCard: React.FC<{
               borderRadius: '999px',
               backgroundColor: palette.soft,
               color: palette.text,
+              maxWidth: '100%',
+              whiteSpace: 'nowrap',
             }}
           >
             {badgeText}

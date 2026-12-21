@@ -176,15 +176,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginWithEmailPassword = useCallback(
     async (email: string, password: string) => {
-      const session = await ApiClient.loginStandalone(email, password);
-      setAuthMode('STANDALONE');
-      setOrganization(session.organization);
-      setCurrentUser(session.user);
-      setCurrentPermissions((session.user as AppUser & { permissions?: string[] }).permissions || []);
-      setIsAuthenticated(true);
-      await refreshShellData();
+      const wasDemo = isDemoMode;
+      setApiDemoMode(false);
+      try {
+        const session = await ApiClient.loginStandalone(email, password);
+        setIsDemoModeState(false);
+        setAuthMode('STANDALONE');
+        setOrganization(session.organization);
+        setCurrentUser(session.user);
+        setCurrentPermissions((session.user as AppUser & { permissions?: string[] }).permissions || []);
+        setIsAuthenticated(true);
+        await refreshShellData();
+      } catch (err) {
+        if (wasDemo) {
+          setApiDemoMode(true);
+        }
+        throw err;
+      }
     },
-    [refreshShellData]
+    [isDemoMode, refreshShellData]
   );
 
   const logout = useCallback(async () => {
@@ -194,13 +204,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setApiBearerToken(undefined);
     }
     setAuthMode('UNAUTHENTICATED');
+    const restoreDemo = typeof window !== 'undefined' && !window.location.search.includes('demo=0');
+    setApiDemoMode(restoreDemo);
+    setIsDemoModeState(restoreDemo);
     setOrganization(null);
     setUsers([]);
     setCurrentUser(null);
     setCurrentPermissions([]);
     setPendingApprovals([]);
     setIsAuthenticated(false);
-  }, []);
+    if (restoreDemo) {
+      await refreshShellData();
+    }
+  }, [authMode, refreshShellData]);
 
   const toggleDemoMode = useCallback(
     (enabled?: boolean) => {

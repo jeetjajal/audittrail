@@ -407,6 +407,12 @@ const GLOBAL_CSS = `
     .at-grid-kpi {
       gap: 10px;
     }
+    .at-kpi-card {
+      padding: 14px 12px !important;
+    }
+    .at-kpi-value {
+      font-size: 22px !important;
+    }
     .at-page-title {
       font-size: 20px;
     }

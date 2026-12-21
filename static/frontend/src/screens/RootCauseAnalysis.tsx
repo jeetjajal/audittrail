@@ -240,11 +240,21 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
     if (!incident) return;
     setAiBusy(true);
     try {
-      const res = await ApiClient.analyzeIncident(incident.id);
-      setAiSuggestion(res.suggestion);
-      setAiModelName(res.modelName);
-      setAiConfidence(res.modelConfidence);
-      setAcceptEditedText(res.suggestion?.structured_content?.statement || '');
+      const [res, matchRes] = await Promise.allSettled([
+        ApiClient.analyzeIncident(incident.id),
+        ApiClient.getHistoricalMatches(incident.id),
+      ]);
+      if (res.status === 'fulfilled') {
+        setAiSuggestion(res.value.suggestion);
+        setAiModelName(res.value.modelName);
+        setAiConfidence(res.value.modelConfidence);
+        setAcceptEditedText(res.value.suggestion?.structured_content?.statement || '');
+      } else {
+        throw res.reason;
+      }
+      if (matchRes.status === 'fulfilled') {
+        setHistoricalMatches(matchRes.value.matches || []);
+      }
       pushToast({
         type: 'info',
         title: 'AI Hypothesis Generated (Non-Binding)',
@@ -855,6 +865,24 @@ export const RootCauseAnalysis: React.FC<RootCauseAnalysisProps> = ({ investigat
                     <span className="at-mono" style={{ color: COLORS.primary }}>
                       {evidenceDocs[0].file_name || evidenceDocs[0].document_code}
                     </span>
+                  </div>
+                )}
+
+                {historicalMatches.length > 0 && (
+                  <div style={{ marginBottom: '10px', padding: '8px 10px', borderRadius: '6px', backgroundColor: '#FFFFFF', border: '1px solid #C7D2FE' }}>
+                    <div style={{ fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', color: COLORS.ai, marginBottom: '4px' }}>
+                      pgvector Historical Matches ({historicalMatches.length})
+                    </div>
+                    {historicalMatches.slice(0, 3).map((m) => (
+                      <div key={m.incidentId} style={{ fontSize: '11.5px', color: COLORS.textMain, display: 'flex', justifyContent: 'space-between', gap: '6px', marginTop: '3px' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <strong className="at-mono">{m.incidentNumber}</strong> — {m.title}
+                        </span>
+                        <span className="at-mono" style={{ fontWeight: 700, color: COLORS.ai, flexShrink: 0 }}>
+                          {Math.round((m.similarityScore || 0) * 100)}%
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
 
