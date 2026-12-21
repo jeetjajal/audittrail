@@ -14,7 +14,7 @@ import {
   SlideOverDrawer,
   StatusBadge,
 } from '../components/Common';
-import { IconAlertTriangle, IconRefresh, IconShieldCheck } from '../components/Icons';
+import { IconAlertTriangle, IconDownload, IconRefresh, IconShieldCheck } from '../components/Icons';
 
 export const AuditLedger: React.FC = () => {
   const { organization, pushToast } = useAppContext();
@@ -190,6 +190,56 @@ export const AuditLedger: React.FC = () => {
 
   const latestSeq = events[0]?.sequence_number ?? 0;
 
+  const activeFilterCount =
+    (searchTerm.trim() ? 1 : 0) +
+    (userFilter !== 'ALL' ? 1 : 0) +
+    (actionFilter !== 'ALL' ? 1 : 0) +
+    (entityFilter !== 'ALL' ? 1 : 0) +
+    (sequenceSearch.trim() ? 1 : 0) +
+    (startDate ? 1 : 0) +
+    (endDate ? 1 : 0);
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setUserFilter('ALL');
+    setActionFilter('ALL');
+    setEntityFilter('ALL');
+    setSequenceSearch('');
+    setStartDate('');
+    setEndDate('');
+    setPageOffset(0);
+  };
+
+  const handleExportCsv = () => {
+    const csvEscape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Sequence', 'Timestamp', 'Actor', 'Action', 'Entity', 'Entity ID', 'Reason', 'Event Hash'];
+    const lines = [
+      header.join(','),
+      ...filteredEvents.map((e) =>
+        [
+          e.sequence_number,
+          e.created_at,
+          e.actor_name || 'System',
+          e.action,
+          e.entity_name,
+          e.entity_id,
+          e.reason_for_change || '',
+          e.event_hash || '',
+        ]
+          .map(csvEscape)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `audittrail-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast({ type: 'success', title: 'Audit Ledger Exported', message: `${filteredEvents.length} events exported to CSV.` });
+  };
+
   const bannerStyle =
     verifyState.status === 'VERIFIED'
       ? { bg: COLORS.successSoft, border: '#BBF7D0', accent: COLORS.success }
@@ -208,6 +258,10 @@ export const AuditLedger: React.FC = () => {
             <button type="button" className="at-btn at-btn-secondary" onClick={loadEvents}>
               <IconRefresh size={14} />
               <span>Refresh</span>
+            </button>
+            <button type="button" className="at-btn at-btn-secondary" onClick={handleExportCsv} disabled={filteredEvents.length === 0}>
+              <IconDownload size={14} />
+              <span>Export CSV</span>
             </button>
             <button
               type="button"
@@ -396,7 +450,17 @@ export const AuditLedger: React.FC = () => {
               onEndChange={setEndDate}
             />
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                className="at-btn at-btn-ghost"
+                style={{ padding: '4px 10px', fontSize: '12px', color: COLORS.primary }}
+                onClick={clearAllFilters}
+              >
+                Clear Filters ({activeFilterCount})
+              </button>
+            )}
             <span style={{ fontSize: '12.5px', color: COLORS.textSecondary }}>
               Showing <strong>{filteredEvents.length}</strong> events
             </span>

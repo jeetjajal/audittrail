@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
 import { COLORS, SHADOWS } from '../styles/theme';
@@ -34,6 +34,33 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
     typeof window !== 'undefined' ? window.matchMedia('(display-mode: standalone)').matches : false
   );
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const notifBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (notifOpen && notifBoxRef.current && !notifBoxRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (searchOpen && searchBoxRef.current && !searchBoxRef.current.contains(target)) {
+        setSearchOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setSearchOpen(false);
+        setMobileSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [notifOpen, searchOpen]);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -189,7 +216,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         {onOpenMobileMenu && (
           <button
             type="button"
-            className="at-btn at-btn-secondary at-mobile-only"
+            className="at-btn at-btn-secondary at-mobile-only at-topnav-icon-btn"
             style={{ padding: '8px', minWidth: '44px', minHeight: '44px', flexShrink: 0 }}
             aria-label="Open navigation menu"
             onClick={onOpenMobileMenu}
@@ -203,7 +230,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
           title="Authenticated Organization (server-enforced)"
         >
           <IconBuilding size={15} color={COLORS.primary} />
-          <span style={{ maxWidth: 'min(180px, 34vw)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span className="at-topnav-org-name" style={{ maxWidth: 'min(180px, 34vw)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {organization?.name || (isAuthenticated ? 'Loading Tenant...' : 'AuditTrail AI')}
           </span>
           {organization?.fda_establishment_id && (
@@ -214,7 +241,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         </div>
 
         {/* Global Search (Desktop) */}
-        <div className="at-desktop-only" style={{ position: 'relative', flex: '1 1 260px', maxWidth: '400px' }}>
+        <div ref={searchBoxRef} className="at-desktop-only" style={{ position: 'relative', flex: '1 1 260px', maxWidth: '400px' }}>
           <span
             style={{
               position: 'absolute',
@@ -296,10 +323,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
       </div>
 
       {/* Right: Mobile Search, Install App, Force Refresh, Notifications, Role & Permission Indicator, User Profile */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+      <div className="at-topnav-actions" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
         <button
           type="button"
-          className="at-btn at-btn-secondary at-mobile-only"
+          className="at-btn at-btn-secondary at-mobile-only at-topnav-icon-btn"
           style={{ padding: '8px', minWidth: '40px', minHeight: '40px' }}
           aria-label={mobileSearchOpen ? 'Close search' : 'Open global search'}
           aria-expanded={mobileSearchOpen}
@@ -311,7 +338,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         {!isStandaloneApp && (
           <button
             type="button"
-            className="at-btn at-btn-secondary"
+            className="at-btn at-btn-secondary at-topnav-icon-btn"
             style={{ padding: '7px 10px', minWidth: '40px' }}
             aria-label="Download / Install AuditTrail AI App"
             title="Install AuditTrail AI App on mobile or desktop"
@@ -324,7 +351,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
 
         <button
           type="button"
-          className="at-btn at-btn-secondary"
+          className="at-btn at-btn-secondary at-topnav-icon-btn"
           style={{ padding: '7px 10px', minWidth: '40px' }}
           aria-label="Refresh app for latest updates"
           title="Refresh app & fetch latest updates"
@@ -336,10 +363,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         </button>
 
         {/* Notifications */}
-        <div style={{ position: 'relative' }}>
+        <div ref={notifBoxRef} style={{ position: 'relative' }}>
           <button
             type="button"
-            className="at-btn at-btn-secondary"
+            className="at-btn at-btn-secondary at-topnav-icon-btn"
             style={{ padding: '7px 10px', position: 'relative', minWidth: '44px' }}
             aria-label="Notifications"
             aria-expanded={notifOpen}

@@ -17,7 +17,7 @@ import {
   SlideOverDrawer,
   StatusBadge,
 } from '../components/Common';
-import { IconCheckCircle, IconExternalLink, IconGitBranch, IconRefresh } from '../components/Icons';
+import { IconCheckCircle, IconDownload, IconExternalLink, IconGitBranch, IconRefresh } from '../components/Icons';
 
 interface IncidentManagementProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
@@ -251,6 +251,42 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
               <IconRefresh size={14} />
               <span>Refresh</span>
             </button>
+            <button
+              type="button"
+              className="at-btn at-btn-secondary"
+              disabled={filteredIncidents.length === 0}
+              onClick={() => {
+                const csvEscape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                const header = ['Incident #', 'Title', 'Severity', 'Status', 'MDR Reportable', 'Occurrence Date', 'Assignee'];
+                const lines = [
+                  header.join(','),
+                  ...filteredIncidents.map((inc) =>
+                    [
+                      inc.incident_number,
+                      inc.title,
+                      inc.severity,
+                      inc.status,
+                      inc.is_mdr_reportable ? 'YES' : 'NO',
+                      inc.occurrence_date,
+                      inc.assigned_to_name || 'Unassigned',
+                    ]
+                      .map(csvEscape)
+                      .join(',')
+                  ),
+                ];
+                const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `audittrail-incidents-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+                pushToast({ type: 'success', title: 'Incidents Exported', message: `${filteredIncidents.length} incidents exported to CSV.` });
+              }}
+            >
+              <IconDownload size={14} />
+              <span>Export CSV</span>
+            </button>
             <PermissionGuard>
               <button
                 type="button"
@@ -337,8 +373,38 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
               onEndChange={setEndDate}
             />
           </div>
-          <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, fontWeight: 500 }}>
-            Showing <strong>{filteredIncidents.length}</strong> of {incidents.length} incidents
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {(() => {
+              const activeCount =
+                (searchTerm.trim() ? 1 : 0) +
+                (productClassFilter !== 'ALL' ? 1 : 0) +
+                (severityFilter !== 'ALL' ? 1 : 0) +
+                (statusFilter !== 'ALL' ? 1 : 0) +
+                (investigatorFilter !== 'ALL' ? 1 : 0) +
+                (startDate ? 1 : 0) +
+                (endDate ? 1 : 0);
+              return activeCount > 0 ? (
+                <button
+                  type="button"
+                  className="at-btn at-btn-ghost"
+                  style={{ padding: '4px 10px', fontSize: '12px', color: COLORS.primary }}
+                  onClick={() => {
+                    setSearchTerm('');
+                    setProductClassFilter('ALL');
+                    setSeverityFilter('ALL');
+                    setStatusFilter('ALL');
+                    setInvestigatorFilter('ALL');
+                    setStartDate('');
+                    setEndDate('');
+                  }}
+                >
+                  Clear Filters ({activeCount})
+                </button>
+              ) : null;
+            })()}
+            <div style={{ fontSize: '12.5px', color: COLORS.textSecondary, fontWeight: 500 }}>
+              Showing <strong>{filteredIncidents.length}</strong> of {incidents.length} incidents
+            </div>
           </div>
         </div>
       </div>

@@ -428,6 +428,23 @@ const GLOBAL_CSS = `
     }
   }
 
+  @media (max-width: 420px) {
+    .at-topnav {
+      padding: 0 8px;
+      gap: 4px;
+    }
+    .at-topnav-actions {
+      gap: 4px !important;
+    }
+    .at-topnav-icon-btn {
+      padding: 6px !important;
+      min-width: 36px !important;
+    }
+    .at-topnav-org-name {
+      max-width: 108px !important;
+    }
+  }
+
   @media (max-width: 359px) {
     .at-grid-kpi {
       grid-template-columns: minmax(0, 1fr);

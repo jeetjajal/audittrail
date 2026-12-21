@@ -305,7 +305,50 @@ export const CapaActionDetails: React.FC<CapaActionDetailsProps> = ({ capaId, on
                 description="Click + Add Task to build the CAPA execution DAG."
               />
             ) : (
-              <div style={{ display: 'flex', alignItems: 'stretch', gap: '12px', overflowX: 'auto', paddingBottom: '10px' }}>
+              <>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
+                    padding: '10px 12px',
+                    marginBottom: '12px',
+                    borderRadius: '8px',
+                    backgroundColor: COLORS.surfaceMuted,
+                    border: `1px solid ${COLORS.border}`,
+                  }}
+                >
+                  <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: COLORS.textSecondary, marginRight: '4px' }}>
+                    DAG Flow:
+                  </span>
+                  {actions.map((act, idx) => {
+                    const lockState = isActionLocked(act);
+                    const isDone = act.status === 'COMPLETED' || act.status === 'VERIFIED';
+                    const bg = isDone ? COLORS.successSoft : lockState.locked ? '#E2E8F0' : COLORS.primarySoft;
+                    const fg = isDone ? COLORS.success : lockState.locked ? COLORS.textSecondary : COLORS.primary;
+                    return (
+                      <React.Fragment key={`mini-${act.id}`}>
+                        {idx > 0 && <span style={{ color: COLORS.textSecondary, fontSize: '12px', fontWeight: 700 }}>→</span>}
+                        <span
+                          className="at-mono"
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '3px 8px',
+                            borderRadius: '999px',
+                            backgroundColor: bg,
+                            color: fg,
+                            border: `1px solid ${COLORS.border}`,
+                          }}
+                        >
+                          T-{String(act.action_number).padStart(2, '0')} {isDone ? '✓' : lockState.locked ? 'Locked' : 'Ready'}
+                        </span>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'stretch', gap: '12px', overflowX: 'auto', paddingBottom: '10px' }}>
                 {actions.map((act, idx) => {
                   const lockState = isActionLocked(act);
                   const prereqs = getPrerequisitesForAction(act.id);
@@ -434,6 +477,7 @@ export const CapaActionDetails: React.FC<CapaActionDetailsProps> = ({ capaId, on
                   );
                 })}
               </div>
+              </>
             )}
           </div>
         )}
