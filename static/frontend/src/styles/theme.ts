@@ -391,6 +391,13 @@ const GLOBAL_CSS = `
     }
   }
 
+  @media (max-width: 640px) {
+    .at-filter-select {
+      width: 100% !important;
+      flex: 1 1 100% !important;
+    }
+  }
+
   @media (max-width: 480px) {
     .at-grid-2,
     .at-grid-3,

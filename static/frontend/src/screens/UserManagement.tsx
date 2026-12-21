@@ -123,7 +123,7 @@ export const UserManagement: React.FC = () => {
         />
         <select
           aria-label="User Status Filter"
-          className="at-select"
+          className="at-select at-filter-select"
           style={{ width: '170px' }}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as any)}

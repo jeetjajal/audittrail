@@ -152,7 +152,7 @@ export const CapaManagement: React.FC<CapaManagementProps> = ({ onNavigate }) =>
         />
         <select
           aria-label="CAPA Status Filter"
-          className="at-select"
+          className="at-select at-filter-select"
           style={{ width: '190px' }}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -164,7 +164,7 @@ export const CapaManagement: React.FC<CapaManagementProps> = ({ onNavigate }) =>
         </select>
         <select
           aria-label="CAPA Risk Filter"
-          className="at-select"
+          className="at-select at-filter-select"
           style={{ width: '160px' }}
           value={riskFilter}
           onChange={(e) => setRiskFilter(e.target.value)}

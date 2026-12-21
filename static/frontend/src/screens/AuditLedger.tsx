@@ -399,13 +399,13 @@ export const AuditLedger: React.FC = () => {
             placeholder="Search by Object ID, entity, reason, or hash..."
             minWidth="240px"
           />
-          <select aria-label="User Filter" className="at-select" style={{ width: '180px' }} value={userFilter} onChange={(e) => setUserFilter(e.target.value)}>
+          <select aria-label="User Filter" className="at-select at-filter-select" style={{ width: '180px' }} value={userFilter} onChange={(e) => setUserFilter(e.target.value)}>
             <option value="ALL">User: All Actors</option>
             {uniqueActors.map((name) => (
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
-          <select aria-label="Action Type Filter" className="at-select" style={{ width: '165px' }} value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
+          <select aria-label="Action Type Filter" className="at-select at-filter-select" style={{ width: '165px' }} value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
             <option value="ALL">Action: All</option>
             {uniqueActions.map((act) => (
               <option key={act} value={act}>{act}</option>
@@ -413,7 +413,7 @@ export const AuditLedger: React.FC = () => {
           </select>
           <select
             aria-label="Record Type Filter"
-            className="at-select"
+            className="at-select at-filter-select"
             style={{ width: '185px' }}
             value={entityFilter}
             onChange={(e) => {
@@ -437,7 +437,7 @@ export const AuditLedger: React.FC = () => {
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             <input
               type="text"
-              className="at-input at-mono"
+              className="at-input at-mono at-filter-select"
               style={{ width: '140px' }}
               placeholder="Sequence #"
               value={sequenceSearch}

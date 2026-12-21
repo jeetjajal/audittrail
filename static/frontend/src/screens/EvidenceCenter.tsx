@@ -348,7 +348,7 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
         />
         <select
           aria-label="Classification Filter"
-          className="at-select"
+          className="at-select at-filter-select"
           style={{ width: '210px' }}
           value={classFilter}
           onChange={(e) => setClassFilter(e.target.value)}

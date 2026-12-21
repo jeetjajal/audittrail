@@ -311,7 +311,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
           />
           <select
             aria-label="Product Classification"
-            className="at-select"
+            className="at-select at-filter-select"
             style={{ width: '165px' }}
             value={productClassFilter}
             onChange={(e) => setProductClassFilter(e.target.value)}
@@ -323,7 +323,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
           </select>
           <select
             aria-label="Severity Filter"
-            className="at-select"
+            className="at-select at-filter-select"
             style={{ width: '150px' }}
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
@@ -336,7 +336,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
           </select>
           <select
             aria-label="Incident Status Filter"
-            className="at-select"
+            className="at-select at-filter-select"
             style={{ width: '185px' }}
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -354,7 +354,7 @@ export const IncidentManagement: React.FC<IncidentManagementProps> = ({ onNaviga
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <select
               aria-label="Assigned Investigator Filter"
-              className="at-select"
+              className="at-select at-filter-select"
               style={{ width: '210px' }}
               value={investigatorFilter}
               onChange={(e) => setInvestigatorFilter(e.target.value)}
