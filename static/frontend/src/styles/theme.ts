@@ -349,6 +349,19 @@ const GLOBAL_CSS = `
       font-size: 16px;
       min-height: 44px;
     }
+    .at-date-range {
+      flex-wrap: nowrap;
+      gap: 6px;
+      width: 100%;
+    }
+    .at-input.at-date-input {
+      flex: 1 1 0;
+      min-width: 0;
+      font-size: 13px;
+      min-height: 36px;
+      height: 36px;
+      padding: 5px 8px;
+    }
     .at-tab-btn {
       min-height: 44px;
       padding: 10px 12px;

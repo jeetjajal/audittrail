@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
 import { COLORS, SHADOWS } from '../styles/theme';
-import { IconBell, IconBuilding, IconMenu, IconSearch, IconShieldCheck } from './Icons';
+import { IconBell, IconBuilding, IconMenu, IconSearch, IconShieldCheck, IconX } from './Icons';
 
 interface TopNavbarProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
@@ -27,6 +27,37 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('audittrail_read_notifs');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const persistReadIds = (ids: string[]) => {
+    setReadNotifIds(ids);
+    try {
+      window.localStorage.setItem('audittrail_read_notifs', JSON.stringify(ids));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const unreadCount = pendingApprovals.filter((step) => !readNotifIds.includes(step.step_id)).length;
+
+  const markAllNotificationsRead = () => {
+    const merged = Array.from(new Set([...readNotifIds, ...pendingApprovals.map((s) => s.step_id)]));
+    persistReadIds(merged);
+  };
+
+  const markNotificationRead = (stepId: string) => {
+    if (!readNotifIds.includes(stepId)) {
+      persistReadIds([...readNotifIds, stepId]);
+    }
+  };
 
   useEffect(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -231,7 +262,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
             onClick={() => setNotifOpen((prev) => !prev)}
           >
             <IconBell size={16} />
-            {pendingApprovals.length > 0 && (
+            {unreadCount > 0 && (
               <span
                 style={{
                   position: 'absolute',
@@ -245,15 +276,66 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
                   padding: '1px 5px',
                 }}
               >
-                {pendingApprovals.length}
+                {unreadCount}
               </span>
             )}
           </button>
 
           {notifOpen && (
             <div className="at-notif-popover">
-              <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '8px', color: COLORS.textMain }}>
-                Pending Quality Authorizations ({pendingApprovals.length})
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  marginBottom: '10px',
+                  paddingBottom: '8px',
+                  borderBottom: `1px solid ${COLORS.border}`,
+                }}
+              >
+                <div style={{ fontSize: '13px', fontWeight: 700, color: COLORS.textMain, minWidth: 0 }}>
+                  Authorizations ({unreadCount > 0 ? `${unreadCount} unread` : `${pendingApprovals.length}`})
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={markAllNotificationsRead}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: COLORS.primary,
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        padding: '4px 6px',
+                        borderRadius: '6px',
+                      }}
+                    >
+                      Mark all as read
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen(false)}
+                    aria-label="Close notifications"
+                    style={{
+                      border: 'none',
+                      background: COLORS.surfaceMuted,
+                      color: COLORS.textSecondary,
+                      borderRadius: '6px',
+                      width: '30px',
+                      height: '30px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <IconX size={15} />
+                  </button>
+                </div>
               </div>
               {pendingApprovals.length === 0 ? (
                 <div style={{ fontSize: '12px', color: COLORS.textSecondary, padding: '8px 0' }}>
@@ -261,31 +343,36 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '240px', overflowY: 'auto' }}>
-                  {pendingApprovals.slice(0, 5).map((step) => (
-                    <button
-                      key={step.step_id}
-                      type="button"
-                      onClick={() => {
-                        setNotifOpen(false);
-                        onNavigate('approvals');
-                      }}
-                      style={{
-                        textAlign: 'left',
-                        padding: '8px 10px',
-                        borderRadius: '7px',
-                        border: `1px solid ${COLORS.border}`,
-                        backgroundColor: COLORS.surfaceMuted,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <div style={{ fontSize: '12.5px', fontWeight: 600, color: COLORS.textMain }}>
-                        {step.step_name}
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>
-                        {step.entity_type} • Role: {step.required_role_name}
-                      </div>
-                    </button>
-                  ))}
+                  {pendingApprovals.slice(0, 5).map((step) => {
+                    const isRead = readNotifIds.includes(step.step_id);
+                    return (
+                      <button
+                        key={step.step_id}
+                        type="button"
+                        onClick={() => {
+                          markNotificationRead(step.step_id);
+                          setNotifOpen(false);
+                          onNavigate('approvals');
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '8px 10px',
+                          borderRadius: '7px',
+                          border: `1px solid ${isRead ? COLORS.border : '#BFDBFE'}`,
+                          backgroundColor: isRead ? COLORS.surfaceMuted : COLORS.primarySoft,
+                          cursor: 'pointer',
+                          opacity: isRead ? 0.8 : 1,
+                        }}
+                      >
+                        <div style={{ fontSize: '12.5px', fontWeight: 600, color: COLORS.textMain }}>
+                          {step.step_name}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: COLORS.textSecondary }}>
+                          {step.entity_type} • Role: {step.required_role_name}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
