@@ -216,3 +216,40 @@ export const IconExternalLink: React.FC<IconProps> = ({ size = 16, color = 'curr
     <line x1="10" y1="14" x2="21" y2="3" />
   </svg>
 );
+
+export const IconBrandLogo: React.FC<{ size?: number }> = ({ size = 32 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 64 64"
+    fill="none"
+    style={{ flexShrink: 0, display: 'inline-block' }}
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="atSidebarGrad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#2563EB" />
+        <stop offset="100%" stopColor="#635BDB" />
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#atSidebarGrad)" />
+    <path
+      d="M32 13L47 19.2V31.5C47 41.2 40.6 48.9 32 52C23.4 48.9 17 41.2 17 31.5V19.2L32 13Z"
+      fill="rgba(15, 23, 42, 0.18)"
+      stroke="#FFFFFF"
+      strokeWidth="2.8"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M21.5 32.5H26L29 26.5L32.8 37.5L36.2 30.5L38.8 33.5L43 27.5"
+      stroke="#FFFFFF"
+      strokeWidth="2.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M49 11L50.3 14.2L53.5 15.5L50.3 16.8L49 20L47.7 16.8L44.5 15.5L47.7 14.2L49 11Z"
+      fill="#FDE68A"
+    />
+  </svg>
+);

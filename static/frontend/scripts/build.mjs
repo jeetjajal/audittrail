@@ -42,10 +42,12 @@ if (fs.existsSync(staleMap)) {
   fs.unlinkSync(staleMap);
 }
 
-fs.copyFileSync(
-  path.join(rootDir, 'public', 'index.html'),
-  path.join(buildDir, 'index.html')
-);
+for (const asset of ['index.html', 'icon.svg', 'manifest.webmanifest', 'sw.js']) {
+  const srcAsset = path.join(rootDir, 'public', asset);
+  if (fs.existsSync(srcAsset)) {
+    fs.copyFileSync(srcAsset, path.join(buildDir, asset));
+  }
+}
 
 const stat = fs.statSync(path.join(buildDir, 'bundle.js'));
 console.log(`Built bundle.js (${(stat.size / 1024).toFixed(1)}kb) with API_BASE=${apiBase}`);

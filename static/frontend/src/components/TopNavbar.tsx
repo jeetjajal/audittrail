@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { ScreenId, useAppContext } from '../context/AppContext';
 import { ApiClient } from '../services/api';
 import { COLORS, SHADOWS } from '../styles/theme';
-import { IconBell, IconBuilding, IconMenu, IconSearch, IconShieldCheck, IconX } from './Icons';
+import { IconBell, IconBrandLogo, IconBuilding, IconDownload, IconMenu, IconRefresh, IconSearch, IconShieldCheck, IconX } from './Icons';
+import { Modal } from './ui';
 
 interface TopNavbarProps {
   onNavigate: (screen: ScreenId, entityId?: string) => void;
@@ -27,6 +28,62 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
+  const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [isStandaloneApp, setIsStandaloneApp] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(display-mode: standalone)').matches : false
+  );
+  const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandaloneApp(true);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (deferredInstallPrompt && typeof deferredInstallPrompt.prompt === 'function') {
+      try {
+        await deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+      } catch {
+        // fallback to guide
+      }
+      setDeferredInstallPrompt(null);
+      return;
+    }
+    setInstallHelpOpen(true);
+  };
+
+  const handleHardRefresh = async () => {
+    setIsRefreshingApp(true);
+    try {
+      if ('caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch {
+      // ignore cache cleanup errors
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', String(Date.now()));
+    window.location.replace(url.toString());
+  };
   const [readNotifIds, setReadNotifIds] = useState<string[]>(() => {
     try {
       const raw = window.localStorage.getItem('audittrail_read_notifs');
@@ -238,17 +295,44 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         </div>
       </div>
 
-      {/* Right: Mobile Search, Notifications, Role & Permission Indicator, User Profile */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+      {/* Right: Mobile Search, Install App, Force Refresh, Notifications, Role & Permission Indicator, User Profile */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
         <button
           type="button"
           className="at-btn at-btn-secondary at-mobile-only"
-          style={{ padding: '8px', minWidth: '44px', minHeight: '44px' }}
+          style={{ padding: '8px', minWidth: '40px', minHeight: '40px' }}
           aria-label={mobileSearchOpen ? 'Close search' : 'Open global search'}
           aria-expanded={mobileSearchOpen}
           onClick={() => setMobileSearchOpen((prev) => !prev)}
         >
           <IconSearch size={16} />
+        </button>
+
+        {!isStandaloneApp && (
+          <button
+            type="button"
+            className="at-btn at-btn-secondary"
+            style={{ padding: '7px 10px', minWidth: '40px' }}
+            aria-label="Download / Install AuditTrail AI App"
+            title="Install AuditTrail AI App on mobile or desktop"
+            onClick={() => void handleInstallApp()}
+          >
+            <IconDownload size={16} color={COLORS.primary} />
+            <span className="at-desktop-only" style={{ fontSize: '12px' }}>Install App</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="at-btn at-btn-secondary"
+          style={{ padding: '7px 10px', minWidth: '40px' }}
+          aria-label="Refresh app for latest updates"
+          title="Refresh app & fetch latest updates"
+          disabled={isRefreshingApp}
+          onClick={() => void handleHardRefresh()}
+        >
+          <IconRefresh size={16} className={isRefreshingApp ? 'at-spin' : undefined} />
+          <span className="at-desktop-only" style={{ fontSize: '12px' }}>Update</span>
         </button>
 
         {/* Notifications */}
@@ -515,6 +599,29 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onNavigate, onOpenMobileMe
         )}
       </div>
     )}
+
+    <Modal isOpen={installHelpOpen} title="Install AuditTrail AI App" onClose={() => setInstallHelpOpen(false)} width="440px">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <IconBrandLogo size={42} />
+          <div>
+            <div style={{ fontSize: '15px', fontWeight: 700, color: COLORS.textMain }}>AuditTrail AI</div>
+            <div style={{ fontSize: '12px', color: COLORS.textSecondary }}>Installable Progressive Web App (eQMS)</div>
+          </div>
+        </div>
+        <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: COLORS.surfaceMuted, border: `1px solid ${COLORS.border}`, fontSize: '12.5px', color: COLORS.textMain }}>
+          <div style={{ fontWeight: 700, marginBottom: '4px' }}>Android / Chrome / Edge:</div>
+          <div style={{ color: COLORS.textSecondary }}>Open browser menu (⋮) and tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</div>
+          <div style={{ fontWeight: 700, marginTop: '10px', marginBottom: '4px' }}>iPhone / iPad (Safari):</div>
+          <div style={{ color: COLORS.textSecondary }}>Tap the <strong>Share</strong> icon (↑) and select <strong>Add to Home Screen</strong>.</div>
+        </div>
+        <div className="at-modal-actions" style={{ marginTop: '4px' }}>
+          <button type="button" className="at-btn at-btn-primary" onClick={() => setInstallHelpOpen(false)}>
+            Got it
+          </button>
+        </div>
+      </div>
+    </Modal>
     </>
   );
 };

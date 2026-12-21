@@ -14,7 +14,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!bundle\\.js$|index\\.html$|api/).*)",
+      "source": "/((?!bundle\\.js$|index\\.html$|manifest\\.webmanifest$|sw\\.js$|icon\\.svg$|api/).*)",
       "destination": "/index.html"
     }
   ]

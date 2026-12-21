@@ -4,6 +4,7 @@ import { COLORS } from '../styles/theme';
 import {
   IconAlertTriangle,
   IconBarChart,
+  IconBrandLogo,
   IconBuilding,
   IconClipboardCheck,
   IconDashboard,
@@ -119,20 +120,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       >
         {!collapsed && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-            <div
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '8px',
-                backgroundColor: COLORS.primary,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <IconShieldCheck size={18} color="#FFFFFF" />
-            </div>
+            <IconBrandLogo size={34} />
             <div style={{ overflow: 'hidden' }}>
               <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF', letterSpacing: '-0.01em' }}>
                 AuditTrail AI

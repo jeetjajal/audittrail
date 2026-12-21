@@ -1,0 +1,19 @@
+{
+  "name": "AuditTrail AI — Medical Device eQMS",
+  "short_name": "AuditTrail AI",
+  "description": "AI-Assisted Electronic Quality Management System (21 CFR Part 11 & ISO 13485)",
+  "start_url": "/#/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#14243A",
+  "background_color": "#F5F7FA",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
