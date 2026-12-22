@@ -645,41 +645,21 @@ export const SlideOverDrawer: React.FC<{
 
   return (
     <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.42)',
-        display: 'flex',
-        justifyContent: 'flex-end',
-        zIndex: 950,
-      }}
+      className="at-modal-backdrop"
+      style={{ zIndex: 950 }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <aside
+        className="at-modal-card"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          width,
-          maxWidth: '100vw',
-          height: '100dvh',
-          backgroundColor: '#FFFFFF',
-          boxShadow: SHADOWS.drawer,
-          display: 'flex',
-          flexDirection: 'column',
-          borderLeft: `1px solid ${COLORS.border}`,
-        }}
+        style={{ width }}
       >
         <div
-          style={{
-            padding: '16px 18px',
-            borderBottom: `1px solid ${COLORS.border}`,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '12px',
-          }}
+          className="at-modal-header"
+          style={{ alignItems: 'flex-start' }}
         >
           <div style={{ minWidth: 0 }}>
             <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 700, color: COLORS.textMain, wordBreak: 'break-word' }}>{title}</h2>
@@ -697,7 +677,7 @@ export const SlideOverDrawer: React.FC<{
             <IconX size={18} />
           </button>
         </div>
-        <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 18px' }}>{children}</div>
+        <div className="at-modal-body">{children}</div>
       </aside>
     </div>
   );

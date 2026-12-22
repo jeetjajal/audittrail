@@ -244,8 +244,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const hasPermission = useCallback(
     (permissionCode?: string) => {
-      if (!permissionCode) return false;
       if (isDemoMode) return true;
+      if (!permissionCode) return false;
       if (!currentUser || !currentUser.is_active) return false;
       return currentPermissions.includes(permissionCode);
     },
