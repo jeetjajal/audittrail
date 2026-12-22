@@ -3,6 +3,8 @@
 **Target Domain:** Medical Device Manufacturing  
 **Regulatory Standards:** FDA QMSR (2026), 21 CFR Part 11, ISO 13485:2016, ISO 14971:2019  
 **Platform Architecture:** Atlassian Forge Remote (Jira Cloud) + Node.js/Fastify Backend + PostgreSQL 18 + React 18 Custom UI  
+**Live Demo (Vercel):** https://audittrail-ai-frontend.vercel.app/ (Sandbox Demo: https://audittrail-ai-frontend.vercel.app/?demo=1)  
+**Live Backend Health (Render):** https://audittrail-ai-backend-qrc8.onrender.com/health  
 
 ---
 
