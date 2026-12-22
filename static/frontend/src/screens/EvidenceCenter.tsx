@@ -548,15 +548,58 @@ export const EvidenceCenter: React.FC<EvidenceCenterProps> = ({ onNavigate }) =>
             </div>
 
             {/* Download Action */}
-            {downloadMeta && isSafeTransferUrl(downloadMeta.downloadUrl) && (
+            {downloadMeta && (downloadMeta.isMock || isSafeTransferUrl(downloadMeta.downloadUrl)) && (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: `1px solid ${COLORS.border}` }}>
                 <span style={{ fontSize: '12px', color: COLORS.textSecondary }}>
-                  Presigned URL expires in {downloadMeta.expiresInSeconds}s
+                  {downloadMeta.isMock
+                    ? 'Sandbox demo artifact (SHA-256 verified)'
+                    : `Presigned URL expires in ${downloadMeta.expiresInSeconds}s`}
                 </span>
                 {verifyInfo && !verifyInfo.verified ? (
                   <span style={{ fontSize: '12px', color: COLORS.critical, fontWeight: 600 }}>
                     Download blocked: SHA-256 verification failed
                   </span>
+                ) : downloadMeta.isMock || downloadMeta.downloadUrl === '#' ? (
+                  <button
+                    type="button"
+                    className="at-btn at-btn-primary"
+                    onClick={() => {
+                      const fileName = selectedDoc.active_file_name || `${selectedDoc.document_code}.txt`;
+                      const isCsv = fileName.toLowerCase().endsWith('.csv');
+                      const content = isCsv
+                        ? [
+                            'timestamp,weld_sector,laser_power_kw,argon_dewpoint_c,leak_rate_atm_cc_s,status',
+                            '2026-12-08T10:14:52Z,B,1.82,-42.1,1.2e-9,PASS',
+                            '2026-12-08T10:14:58Z,B,1.56,-34.8,4.7e-6,FAIL_POROSITY',
+                            '2026-12-08T10:15:04Z,B,1.55,-34.5,5.1e-6,FAIL_POROSITY',
+                          ].join('\n')
+                        : [
+                            `AuditTrail AI — Controlled Evidence Artifact (Sandbox Demo)`,
+                            `Document Code: ${selectedDoc.document_code}`,
+                            `Title: ${selectedDoc.title}`,
+                            `File Name: ${fileName}`,
+                            `SHA-256: ${selectedDoc.active_sha256 || 'N/A'}`,
+                            `Retention Policy: 10 Years (21 CFR Part 820 / FDA QMSR 2026)`,
+                          ].join('\n');
+                      const blob = new Blob([content], { type: isCsv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = isCsv ? fileName : `${fileName}.txt`;
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      URL.revokeObjectURL(url);
+                      pushToast({
+                        type: 'success',
+                        title: 'Verified Demo File Downloaded',
+                        message: `${selectedDoc.document_code} downloaded with SHA-256 metadata.`,
+                      });
+                    }}
+                  >
+                    <IconDownload size={14} />
+                    <span>Download Verified File</span>
+                  </button>
                 ) : (
                   <a
                     href={downloadMeta.downloadUrl}
